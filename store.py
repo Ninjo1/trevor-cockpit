@@ -120,6 +120,7 @@ def fresh_state():
         "events": [],
         "watches": {},
         "done_sync": {},
+        "nudge_queue": {},
         "log": [],
     }
 
@@ -165,6 +166,8 @@ def load_state(cfg):
         loaded["watches"] = {}
     if not isinstance(loaded.get("done_sync"), dict):
         loaded["done_sync"] = {}
+    if not isinstance(loaded.get("nudge_queue"), dict):
+        loaded["nudge_queue"] = {}
     return loaded
 
 

@@ -5,8 +5,9 @@ Auth: HTTP Basic on every path except /healthz. Fails closed when neither
 BASIC_AUTH_PASS nor BASIC_AUTH_PASS_SHA256 is set. When the hash is set,
 it is the password check (SHA-256 hex of the UTF-8 password) and
 BASIC_AUTH_PASS is optional. POST /api/ingest uses Authorization: Bearer
-$INGEST_TOKEN. GET /api/state and /api/done-sync accept that bearer or the
-same Basic check.
+$INGEST_TOKEN. GET /api/state, /api/done-sync, and /api/nudge-queue accept
+that bearer or the same Basic check. POST /api/nudge only queues a draft
+request. This process does not send mail.
 
 Ticks live in $DATA_DIR/state.json. Ingest leaves them in place unless the
 payload includes done_ids, undone_ids, or done_ack.
@@ -23,11 +24,13 @@ import decisions
 import done_sync
 import events
 import fxrates
+import nudge
 import render
 import voice
 import watches
 import weather as weather_mod
-from actions import AREAS, FILTER_AREAS, apply, brief_log
+from actions import AREAS, FILTER_AREAS, apply, brief_log, check_id
+from shape import prepare_payload
 from auth import basic_ok, bearer_ok, origin_allowed
 from icons import MANIFEST, icon_png
 from store import Config, StateError, data_dir_writable, load_data, load_state, save_data, save_state
@@ -266,6 +269,7 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
             try:
                 validate_data(obj)
                 done_sync.validate_payload(obj)
+                prepare_payload(obj)
             except ValueError as ex:
                 self._json(400, {"ok": False, "error": str(ex)})
                 return
@@ -356,6 +360,70 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                 return
             self._json(200, {"ok": True, "acked": acked, "pending": pending})
 
+        def _nudge_apply(self, payload):
+            """Queue a draft nudge. This process does not send mail."""
+            if not isinstance(payload, dict):
+                return 400, "body must be an object"
+            try:
+                item_id = check_id(payload.get("id"))
+            except ValueError as ex:
+                return 400, str(ex)
+            try:
+                with self.state_lock:
+                    state = load_state(self.cfg)
+                    record = nudge.queue(state, item_id, now_iso())
+                    save_state(self.cfg, state)
+            except StateError as ex:
+                return 500, str(ex)
+            except OSError:
+                return 500, "could not store the nudge"
+            return 200, record
+
+        def _nudge_list(self):
+            if not self._sync_auth():
+                return
+            try:
+                with self.state_lock:
+                    state = load_state(self.cfg)
+            except StateError as ex:
+                self._json(500, {"ok": False, "error": str(ex)})
+                return
+            self._json(200, {"ok": True, "pending": nudge.list_pending(state), "server_time": now_iso()})
+
+        def _nudge_ack(self):
+            if not self._sync_auth():
+                return
+            body, error = self._read(JSON_LIMIT)
+            if error == "too large":
+                self._json(413, {"ok": False, "error": "body is too large"})
+                return
+            if error:
+                self._json(400, {"ok": False, "error": "body length is not valid"})
+                return
+            try:
+                payload = json.loads(body.decode("utf-8") or "null")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._json(400, {"ok": False, "error": "body is not JSON"})
+                return
+            try:
+                entries = nudge.acks_from_request(payload)
+            except ValueError as ex:
+                self._json(400, {"ok": False, "error": str(ex)})
+                return
+            try:
+                with self.state_lock:
+                    state = load_state(self.cfg)
+                    acked = nudge.ack(state, entries)
+                    save_state(self.cfg, state)
+                    pending = nudge.list_pending(state)
+            except StateError as ex:
+                self._json(500, {"ok": False, "error": str(ex)})
+                return
+            except OSError:
+                self._json(500, {"ok": False, "error": "could not store the nudge"})
+                return
+            self._json(200, {"ok": True, "acked": acked, "pending": pending})
+
         def _mutate(self, op, body):
             try:
                 with self.state_lock:
@@ -393,6 +461,13 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                 payload = json.loads(body.decode("utf-8") or "{}")
             except (UnicodeDecodeError, json.JSONDecodeError):
                 self._json(400, {"ok": False, "error": "body is not JSON"})
+                return
+            if op == "nudge":
+                status, result = self._nudge_apply(payload)
+                if status != 200:
+                    self._json(status, {"ok": False, "error": result})
+                    return
+                self._json(200, {"ok": True, "result": result})
                 return
             if op == "question/toggle":
                 payload = self._question_payload(payload)
@@ -692,6 +767,8 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                     }
                 elif op == "question/toggle":
                     payload = self._question_payload({"id": fields["id"], "done": fields.get("done") == "1"})
+                elif op == "nudge":
+                    payload = {"id": fields["id"]}
                 elif op == "decision":
                     payload = {
                         "type": fields.get("type"),
@@ -728,7 +805,9 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                     return
                 self._send(200, "ok", "text/plain; charset=utf-8")
                 return
-            if op == "decision":
+            if op == "nudge":
+                status, result = self._nudge_apply(payload)
+            elif op == "decision":
                 status, result = self._decision_apply(payload)
             else:
                 status, result = self._mutate(op, payload)
@@ -786,6 +865,12 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                     self._done_sync_ack()
                 else:
                     self._done_sync_list()
+                return
+            if path == "/api/nudge-queue":
+                if write:
+                    self._nudge_ack()
+                else:
+                    self._nudge_list()
                 return
             if not write and path == "/api/voice/draft_requests":
                 self._voice_list()

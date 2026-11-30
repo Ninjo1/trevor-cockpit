@@ -524,9 +524,15 @@ class PageTests(unittest.TestCase):
         home_label, home_key = render.home_clock({"HOME_TZ": "America/Argentina/Buenos_Aires"})
         self.assertEqual(home_label, "Buenos Aires")
         home_rows = render.clock_rows({})
-        self.assertEqual([row[1] for row in home_rows], ["America/Vancouver", "Europe/Amsterdam"])
+        self.assertEqual([row[0] for row in home_rows], ["White Rock BC", "Vancouver", "Amsterdam"])
+        self.assertEqual(
+            [row[1] for row in home_rows],
+            ["America/Vancouver", "America/Vancouver", "Europe/Amsterdam"],
+        )
         self.assertEqual(home_rows[0][2], "Here")
+        self.assertEqual(home_rows[1][2], "Home")
         self.assertTrue(home_rows[0][3])
+        self.assertNotIn("Bangkok", [row[0] for row in home_rows])
         vancouver_rows = render.clock_rows({"HOME_TZ": "America/Vancouver"})
         self.assertEqual([row[1] for row in vancouver_rows], ["America/Vancouver", "Europe/Amsterdam"])
         self.assertEqual(vancouver_rows[0][2], "Here")
@@ -1133,8 +1139,8 @@ class RobbinsTests(HttpCase):
         missing_day, missing_zone = render.ritual_day({}, {}, moment)
         self.assertEqual((bangkok_day, bangkok_zone), ("2026-11-01", "Asia/Bangkok"))
         self.assertEqual((vancouver_day, vancouver_zone), ("2026-10-31", "America/Vancouver"))
-        self.assertEqual(missing_zone, "Asia/Bangkok")
-        self.assertNotEqual(missing_zone, "America/Vancouver")
+        self.assertEqual(missing_zone, "America/Vancouver")
+        self.assertNotEqual(missing_zone, "Asia/Bangkok")
         osaka_day, osaka_zone = render.ritual_day(
             {"HOME_TZ": "Asia/Bangkok"},
             {"location": {"name": "Osaka", "tz": "Asia/Tokyo"}},
@@ -2099,6 +2105,299 @@ class ChecklistTests(HttpCase):
             headers={"Content-Type": "application/json"},
         )
         self.assertEqual(status, 400, body)
+
+
+class BoardFitTests(HttpCase):
+    def _base(self):
+        return {
+            "items": [],
+            "calendar": [],
+            "restaurants": {"city": "", "as_of": "", "eat": [], "delivery": []},
+        }
+
+    def _ingest(self, payload):
+        return self.request(
+            "/api/ingest",
+            method="POST",
+            data=json.dumps(payload).encode(),
+            auth="Bearer " + self.token,
+            headers={"Content-Type": "application/json"},
+        )
+
+    def test_default_clocks_are_white_rock_vancouver_and_amsterdam(self):
+        moment = dt.datetime(2026, 11, 30, 18, tzinfo=dt.timezone.utc)
+        clocks = render.clocks_html(moment, env={})
+        self.assertEqual(clocks.count("data-tz="), 3)
+        self.assertLess(clocks.find(">White Rock BC<"), clocks.find(">Vancouver<"))
+        self.assertLess(clocks.find(">Vancouver<"), clocks.find(">Amsterdam<"))
+        self.assertIn(">Home<", clocks)
+        self.assertNotIn("Bangkok", clocks)
+        placed = {"location": {"label": "White Rock BC", "tz": "America/Vancouver"}}
+        rows = render.clock_rows({"HOME_TZ": "Asia/Bangkok", "HOME_LABEL": "Bangkok"}, placed)
+        self.assertEqual([row[0] for row in rows], ["White Rock BC", "Vancouver", "Amsterdam"])
+        self.assertEqual(rows[0][1], "America/Vancouver")
+        data = self._base()
+        data["location"] = {"label": "White Rock BC", "tz": "America/Vancouver"}
+        data["calendar"] = [{
+            "id": "m-wr",
+            "subject": "Harbor check",
+            "allDay": False,
+            "start": "2026-11-30T18:00:00Z",
+            "end": "2026-11-30T19:00:00Z",
+        }]
+        html, _counts, _jarvis = render.render_main(
+            data,
+            fresh_state(),
+            env={"HOME_TZ": "Asia/Bangkok", "DISPLAY_TZ": "Asia/Bangkok"},
+            now=moment,
+        )
+        self.assertIn("Meetings today Mon Nov 30 White Rock BC", html)
+        self.assertNotIn("Bangkok", html.split('id="calendar"', 1)[1].split("</h2>", 1)[0])
+
+    def test_source_tag_dedupe_and_done_state_stay_on_item_id(self):
+        payload = self._base()
+        payload["items"] = [
+            {
+                "id": "A-1",
+                "title": "Keep the first copy",
+                "area": "Personal",
+                "kind": "task",
+                "section": "now",
+                "due": "2026-11-30",
+                "done": False,
+                "business": "echandia",
+                "source": {"kind": "todoist", "id": "td-9", "url": "https://todoist.com/showTask?id=td-9"},
+            },
+            {
+                "id": "A-2",
+                "title": "Drop the second copy",
+                "area": "Personal",
+                "kind": "task",
+                "section": "now",
+                "due": "",
+                "done": False,
+                "business": "fifi4",
+                "source": {"kind": "todoist", "id": "td-9", "url": "https://todoist.com/showTask?id=td-9"},
+            },
+            {
+                "id": "B-1",
+                "title": "Shown original",
+                "area": "FiFi4",
+                "kind": "task",
+                "section": "now",
+                "due": "",
+                "done": False,
+                "business": "fifi4",
+                "source": {"kind": "clickup", "id": "cu-1", "url": "https://app.clickup.com/t/cu-1"},
+            },
+            {
+                "id": "B-2",
+                "title": "Hidden duplicate",
+                "area": "Echandia",
+                "kind": "task",
+                "section": "now",
+                "due": "",
+                "done": False,
+                "business": "echandia",
+                "dupe_of": "B-1",
+                "source": {"kind": "notion", "id": "no-1", "url": "https://www.notion.so/no-1"},
+            },
+        ]
+        status, _headers, body = self._ingest(payload)
+        self.assertEqual(status, 200, body)
+        stored = json.load(open(os.path.join(self.tmp.name, "data.json"), encoding="utf-8"))
+        ids = [item["id"] for item in stored["items"]]
+        self.assertEqual(ids, ["A-1", "B-1"])
+        status, _headers, body = self.request(
+            "/api/todo/toggle",
+            method="POST",
+            data=json.dumps({"id": "A-1", "done": True}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 200, body)
+        state = json.load(open(os.path.join(self.tmp.name, "state.json"), encoding="utf-8"))
+        self.assertTrue(state["todos"]["A-1"]["done"])
+        self.assertNotIn("A-2", state["todos"])
+        status, _headers, page = self.request("/")
+        text = page.decode()
+        self.assertIn("Keep the first copy", text)
+        self.assertNotIn("Drop the second copy", text)
+        self.assertIn("Shown original", text)
+        self.assertNotIn("Hidden duplicate", text)
+        self.assertIn('class="src-tag src-todoist"', text)
+        self.assertIn('href="https://todoist.com/showTask?id=td-9"', text)
+        self.assertIn(">Todoist</a>", text)
+        self.assertIn('data-business="echandia"', text)
+        self.assertIn('data-business="fifi4"', text)
+        self.assertIn('type="checkbox"', text)
+        row = text.split("Keep the first copy", 1)[0]
+        self.assertIn(" checked", row[-400:])
+
+    def test_business_chips_stay_separate_and_are_remembered_in_the_page(self):
+        html = render.business_chips_html()
+        for label in ("All", "Echandia", "FiFi4", "3D Maritime", "554", "Personal"):
+            self.assertIn(label, html)
+        self.assertLess(html.find('data-business="echandia"'), html.find('data-business="fifi4"'))
+        self.assertNotEqual(html.find('data-business="echandia"'), html.find('data-business="fifi4"'))
+        script = open(os.path.join(ROOT, "app.html"), encoding="utf-8").read()
+        self.assertIn("cockpit-business", script)
+        self.assertIn('data-business="3dm"', script)
+        style = script
+        self.assertIn("--ech:", style)
+        self.assertIn("--fif:", style)
+        self.assertNotEqual(style.find("--ech:"), style.find("--fif:"))
+        data = self._base()
+        data["items"] = [
+            {"id": "E-1", "title": "Echandia only", "area": "Echandia", "kind": "task", "business": "echandia", "section": "now", "due": "", "done": False},
+            {"id": "F-1", "title": "FiFi4 only", "area": "FiFi4", "kind": "task", "business": "fifi4", "section": "now", "due": "", "done": False},
+        ]
+        page, _counts, _jarvis = render.render_main(data, fresh_state(), today=dt.date(2026, 11, 30))
+        ech = page.split("Echandia only", 1)[0]
+        self.assertIn('data-business="echandia"', ech[-500:])
+        fif = page.split("FiFi4 only", 1)[0]
+        self.assertIn('data-business="fifi4"', fif[-500:])
+        self.assertIn("biz-echandia", page)
+        self.assertIn("biz-fifi4", page)
+
+    def test_notion_brief_button(self):
+        data = self._base()
+        hidden, _counts, _jarvis = render.render_main(data, fresh_state())
+        self.assertNotIn("Today's brief", hidden)
+        data["notion_brief_url"] = "https://www.notion.so/today-brief"
+        shown = render.brief_html(data)
+        self.assertIn("Today's brief", shown)
+        self.assertIn('href="https://www.notion.so/today-brief"', shown)
+        bad = self._base()
+        bad["notion_brief_url"] = "javascript:alert(1)"
+        status, _headers, body = self._ingest(bad)
+        self.assertEqual(status, 400, body)
+
+    def test_nudge_queues_a_draft_and_never_sends_mail(self):
+        import inspect
+        import nudge
+        import server
+
+        source = inspect.getsource(nudge) + inspect.getsource(server)
+        self.assertNotIn("smtplib", source)
+        self.assertNotIn("graph.microsoft", source)
+        script = open(os.path.join(ROOT, "app.html"), encoding="utf-8").read()
+        self.assertIn('op === "nudge"', script)
+        self.assertIn("submitViaFrame", script)
+        data = self._base()
+        data["waiting_on"] = [{
+            "id": "W-9",
+            "who": "Demo Person",
+            "what": "Send the sample note",
+            "since": "2026-11-01",
+            "channel": "email",
+            "url": "https://outlook.office.com/mail/sent/sample",
+            "area": "FiFi4",
+            "business": "fifi4",
+        }]
+        html, _counts, _jarvis = render.render_main(data, fresh_state(), today=dt.date(2026, 11, 30))
+        self.assertIn("Draft nudge", html)
+        self.assertIn('action="form/nudge"', html)
+        self.assertIn('type="checkbox"', html.split("Send the sample note", 1)[0][-800:])
+        status, _headers, _body = self.request(
+            "/api/nudge",
+            method="POST",
+            data=json.dumps({"id": "W-9"}).encode(),
+            headers={"Content-Type": "application/json"},
+            auth=False,
+        )
+        self.assertEqual(status, 401)
+        status, _headers, body = self.request(
+            "/api/nudge",
+            method="POST",
+            data=json.dumps({"id": "W-9"}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 200, body)
+        queued = render.render_main(data, json.load(open(os.path.join(self.tmp.name, "state.json"), encoding="utf-8")), today=dt.date(2026, 11, 30))[0]
+        self.assertIn(">Queued<", queued)
+        self.assertNotIn("Draft nudge", queued)
+        status, _headers, body = self.request("/api/nudge-queue", auth=False)
+        self.assertEqual(status, 401)
+        status, _headers, body = self.request("/api/nudge-queue", auth="Bearer " + self.token)
+        self.assertEqual(status, 200, body)
+        pending = json.loads(body)["pending"]
+        self.assertEqual(pending[0]["id"], "W-9")
+        observed = pending[0]["at"]
+        status, _headers, body = self.request(
+            "/api/nudge-queue",
+            method="POST",
+            data=json.dumps({"acks": [{"id": "W-9", "at": "1999-01-01T00:00:00Z"}]}).encode(),
+            auth="Bearer " + self.token,
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(json.loads(body)["acked"], [])
+        status, _headers, body = self.request(
+            "/api/nudge-queue",
+            method="POST",
+            data=json.dumps({"acks": [observed and "W-9"]}).encode(),
+            auth="Bearer " + self.token,
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["pending"], [])
+        data["waiting_on"][0]["links"] = [{
+            "kind": "draft",
+            "url": "https://outlook.office.com/mail/drafts/sample",
+        }]
+        ready, _counts, _jarvis = render.render_main(data, fresh_state(), today=dt.date(2026, 11, 30))
+        self.assertIn("Draft ready", ready)
+        self.assertIn('href="https://outlook.office.com/mail/drafts/sample"', ready)
+        self.assertNotIn("Draft nudge", ready)
+        self.assertNotIn("\u2014", "Draft nudge Queued Draft ready Today's brief Nothing outstanding")
+
+    def test_money_owed_keeps_only_3dm_and_fifi4(self):
+        payload = self._base()
+        payload["money_owed"] = [
+            {"id": "MO-3", "who": "Harbor client", "business": "3dm", "ref": "INV-3", "amount": "100.00", "currency": "USD", "due": "2026-10-01", "days_overdue": 10, "url": "https://example.com/inv-3"},
+            {"id": "MO-1", "who": "Later harbor", "business": "3D Maritime", "ref": "INV-1", "amount": 25, "currency": "USD", "due": "2026-11-01", "days_overdue": 2, "url": "https://example.com/inv-1"},
+            {"id": "MO-F", "who": "FiFi client", "business": "FiFi4", "ref": "INV-F", "amount": "40.00", "currency": "USD", "due": "2026-09-01", "days_overdue": 40, "url": "https://example.com/inv-f"},
+            {"id": "MO-E", "who": "Echandia client", "business": "echandia", "ref": "INV-E", "amount": "999.00", "currency": "USD", "due": "2026-01-01", "days_overdue": 90, "url": "https://example.com/inv-e"},
+            {"id": "MO-T", "who": "Trustara hold", "business": "Trustara", "ref": "TRD-1", "amount": "500.00", "currency": "EUR", "due": "2026-01-01", "days_overdue": 80, "url": "https://example.com/trd"},
+            {"id": "MO-R", "who": "TRD side", "business": "TRD", "ref": "TRD-2", "amount": "12.00", "currency": "CAD", "due": "", "days_overdue": 1, "url": ""},
+        ]
+        status, _headers, body = self._ingest(payload)
+        self.assertEqual(status, 200, body)
+        stored = json.load(open(os.path.join(self.tmp.name, "data.json"), encoding="utf-8"))
+        kept = [row["business"] for row in stored["money_owed"]]
+        self.assertEqual(kept, ["3dm", "3D Maritime", "FiFi4"])
+        self.assertNotIn("echandia", [str(row.get("business")).lower() for row in stored["money_owed"]])
+        status, _headers, page = self.request("/")
+        text = page.decode()
+        owed = text.split('id="money-owed"', 1)[1].split("</section>", 1)[0]
+        self.assertLess(owed.find("Harbor client"), owed.find("Later harbor"))
+        self.assertIn("3D Maritime", owed)
+        self.assertIn("FiFi4", owed)
+        self.assertIn('data-business="3dm"', owed)
+        self.assertIn('data-business="fifi4"', owed)
+        self.assertIn("3D Maritime USD 125.00", owed)
+        self.assertIn("FiFi4 USD 40.00", owed)
+        self.assertEqual(owed.count("40d overdue"), 1)
+        self.assertIn("Due Tue Sep 1", owed)
+        self.assertNotIn("USD 165.00", owed)
+        self.assertNotIn("Echandia client", owed)
+        self.assertNotIn("Trustara hold", owed)
+        self.assertNotIn("TRD side", owed)
+        self.assertIn("read-only", owed)
+        self.assertNotIn("\u2014", owed)
+        empty = self._base()
+        empty["money_owed"] = [
+            {"id": "MO-E2", "who": "Should vanish", "business": "echandia", "ref": "", "amount": "1", "currency": "USD", "due": "", "days_overdue": 3, "url": ""},
+        ]
+        status, _headers, body = self._ingest(empty)
+        self.assertEqual(status, 200, body)
+        stored = json.load(open(os.path.join(self.tmp.name, "data.json"), encoding="utf-8"))
+        self.assertEqual(stored["money_owed"], [])
+        status, _headers, page = self.request("/")
+        text = page.decode()
+        self.assertIn("Nothing outstanding", text)
+        self.assertNotIn("Should vanish", text)
+        absent = render.money_owed_html(self._base(), dt.date(2026, 11, 30))
+        self.assertEqual(absent, "")
 
 
 if __name__ == "__main__":
