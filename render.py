@@ -1,10 +1,11 @@
 """Server-rendered cockpit page. The same HTML works with JavaScript off.
 
-Clocks are where you are, Vancouver, and Amsterdam. The browser marks the
-device zone Here. If that zone is unknown, the page uses today's payload
-location when it includes a time zone, then HOME_TZ. Vancouver is Home.
-Calendar times, due dates, and the refreshed line use DISPLAY_TZ, then
-HOME_TZ, then America/Vancouver.
+Clocks are the current location, Vancouver (Home), and Amsterdam. Current
+location comes from the payload `location` object. When that is missing, a
+dated place in the payload is used, then HOME_TZ, then White Rock BC in
+America/Vancouver. The browser does not replace those clocks. Calendar
+times use the payload location when it names a zone, otherwise DISPLAY_TZ,
+then HOME_TZ, then America/Vancouver.
 """
 import datetime as dt
 import hashlib
@@ -17,6 +18,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import watches as watchmod
 from actions import AREAS, FILTER_AREAS, area_of
+from shape import (
+    BUSINESS_CHIPS,
+    BUSINESS_LABELS,
+    DEFAULT_LOCATION_LABEL,
+    DEFAULT_LOCATION_TZ,
+    MONEY_BUSINESSES,
+    SOURCE_LABELS,
+    business_key,
+    drop_duplicate_items,
+    money_business,
+    source_key,
+)
 from textclean import clean_text
 
 FALLBACK_ZONE = "America/Vancouver"
@@ -94,11 +107,14 @@ def _place_zone(loc):
 def payload_here(data, today=None):
     """City for today from the payload, when that place includes a time zone.
 
-    A restaurant location whose dates contain today wins. Otherwise a
-    top-level location or here object is used. A name alone is not enough.
+    A top-level location object wins. Otherwise a restaurant location whose
+    dates contain today is used, then a here object. A name alone is not enough.
     """
     if not isinstance(data, dict):
         return None
+    found = _place_zone(data.get("location"))
+    if found:
+        return found
     day = today or dt.datetime.now(dt.timezone.utc).date()
     iso = day.isoformat() if hasattr(day, "isoformat") else str(day)
     locs = data.get("restaurant_locations") if isinstance(data.get("restaurant_locations"), list) else []
@@ -130,7 +146,7 @@ def here_fallback(env=None, data=None, today=None):
     env = _env(env)
     if parse_zone(env.get("HOME_TZ")):
         return home_clock(env)
-    return "Vancouver", FALLBACK_ZONE
+    return DEFAULT_LOCATION_LABEL, DEFAULT_LOCATION_TZ
 
 
 def ritual_zone(env=None, data=None, moment=None):
@@ -140,14 +156,14 @@ def ritual_zone(env=None, data=None, moment=None):
     payload location when it includes a time zone, otherwise HOME_TZ.
     HOME_TZ is the current location, not Vancouver. The browser zone is not
     used, and the pinned Vancouver Home clock is not used. If neither the
-    payload nor HOME_TZ names a zone, the fallback is Asia/Bangkok.
+    payload nor HOME_TZ names a zone, the fallback is America/Vancouver.
     """
     env = _env(env)
     moment = moment or dt.datetime.now(dt.timezone.utc)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=dt.timezone.utc)
     home = parse_zone(env.get("HOME_TZ"))
-    provisional = home or ZoneInfo("Asia/Bangkok")
+    provisional = home or ZoneInfo(FALLBACK_ZONE)
     found = payload_here(data, moment.astimezone(provisional).date())
     if found:
         zone = parse_zone(found[1])
@@ -155,7 +171,7 @@ def ritual_zone(env=None, data=None, moment=None):
             return zone
     if home:
         return home
-    return ZoneInfo("Asia/Bangkok")
+    return ZoneInfo(FALLBACK_ZONE)
 
 
 def ritual_day(env=None, data=None, moment=None):
@@ -164,7 +180,7 @@ def ritual_day(env=None, data=None, moment=None):
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=dt.timezone.utc)
     zone = ritual_zone(env, data, moment)
-    key = getattr(zone, "key", None) or "Asia/Bangkok"
+    key = getattr(zone, "key", None) or FALLBACK_ZONE
     return moment.astimezone(zone).date().isoformat(), key
 
 
@@ -177,28 +193,48 @@ def question_id(section, text):
     return ident[:81]
 
 
-def clock_rows(env=None, data=None, today=None):
-    """Here, then Vancouver (Home), then Amsterdam.
+def _same_city(label, city):
+    return (label or "").strip().lower() == city.lower()
 
-    Each row is (city, iana, mark, current, role). If Here is Vancouver or
-    Amsterdam, that clock is not repeated. It is marked Here instead.
+
+def zone_from_location(data):
+    """(zone, label) when the payload location names a real time zone."""
+    if not isinstance(data, dict):
+        return None
+    place = _place_zone(data.get("location"))
+    if not place:
+        return None
+    zone = parse_zone(place[1])
+    if not zone:
+        return None
+    return zone, place[0]
+
+
+def clock_rows(env=None, data=None, today=None):
+    """Current location, then Vancouver (Home), then Amsterdam.
+
+    Each row is (city, iana, mark, current, role). White Rock and Vancouver
+    share a zone and still show as two clocks. A current location that is
+    already the Vancouver or Amsterdam clock is not repeated.
     """
     label, key = here_fallback(env, data, today)
-    if key == FALLBACK_ZONE:
+    if key == FALLBACK_ZONE and _same_city(label, "Vancouver"):
         return [
             ("Vancouver", FALLBACK_ZONE, "Here", True, "here home"),
             ("Amsterdam", AMSTERDAM_ZONE, "", False, "amsterdam"),
         ]
-    if key == AMSTERDAM_ZONE:
+    if key == AMSTERDAM_ZONE and _same_city(label, "Amsterdam"):
         return [
             ("Amsterdam", AMSTERDAM_ZONE, "Here", True, "here amsterdam"),
             ("Vancouver", FALLBACK_ZONE, "Home", False, "home"),
         ]
-    return [
+    rows = [
         (label, key, "Here", True, "here"),
         ("Vancouver", FALLBACK_ZONE, "Home", False, "home"),
-        ("Amsterdam", AMSTERDAM_ZONE, "", False, "amsterdam"),
     ]
+    if not (key == AMSTERDAM_ZONE and _same_city(label, "Amsterdam")):
+        rows.append(("Amsterdam", AMSTERDAM_ZONE, "", False, "amsterdam"))
+    return rows
 
 
 def utc(value):
@@ -266,8 +302,9 @@ def merged(data, state):
     todos = state.get("todos") or {}
     emails = state.get("emails") or {}
     out = []
-    for item in data.get("items") or []:
-        if not isinstance(item, dict) or not item.get("id"):
+    visible = drop_duplicate_items([item for item in (data.get("items") or []) if isinstance(item, dict)])
+    for item in visible:
+        if not item.get("id"):
             continue
         overlay = todos.get(item["id"]) or {}
         mail = emails.get(item["id"]) or {}
@@ -317,6 +354,8 @@ def merged(data, state):
                 "voice_weblink": done_links.get(item["id"]) or "",
                 "important": item.get("important") if item.get("important") is not None else overlay.get("important"),
                 "owner": overlay.get("owner") or item.get("owner") or "",
+                "source": item.get("source") if source_key(item) else None,
+                "business": business_key(item.get("business")),
             }
         )
     for custom in state.get("custom") or []:
@@ -350,6 +389,8 @@ def merged(data, state):
                 "voice_weblink": done_links.get(custom["id"]) or "",
                 "important": custom.get("important"),
                 "owner": custom.get("owner") or "",
+                "source": None,
+                "business": business_key(custom.get("business")),
             }
         )
     return out
@@ -580,11 +621,32 @@ def _tick_form(action, item_id, done, field="done", email=False, area=None, text
     )
 
 
+def source_html(item):
+    """Small source tag. The href is the source link and stays separate from the tick."""
+    source = item.get("source") if isinstance(item, dict) else None
+    if not isinstance(source, dict):
+        return ""
+    kind = str(source.get("kind") or "").strip().lower()
+    label = SOURCE_LABELS.get(kind)
+    if not label:
+        return ""
+    href = _http_href(source.get("url"))
+    if href:
+        return (
+            f'<a class="src-tag src-{e_raw(kind)}" href="{e_raw(href)}" target="_blank" '
+            f'rel="noopener noreferrer">{e(label)}</a>'
+        )
+    return f'<span class="src-tag src-{e_raw(kind)}">{e(label)}</span>'
+
+
 def item_html(item, today, area_query):
     email = item.get("kind") in ("email", "draft")
     op = "email/handled" if email else "todo/toggle"
     field = "handled" if email else "done"
+    biz = item.get("business") or "personal"
     meta = f'<span class="tag t-{e_raw(str(item["area"]).lower().split()[0])}">{e(item["area"])}</span>'
+    meta += f'<span class="tag biztag biz-{e_raw(biz)}">{e(BUSINESS_LABELS.get(biz, "Personal"))}</span>'
+    meta += source_html(item)
     if not item["done"]:
         meta += due_badge(item.get("due"), today)
     if item.get("priority") == "low" and not item["done"]:
@@ -637,7 +699,7 @@ def item_html(item, today, area_query):
         f'<button class="btn ghost" type="submit">Move</button></form>'
     )
     return (
-        f'<li class="it{" done" if item["done"] else ""}" id="{e_raw(dom_id("i", item["id"]))}" data-id="{e_raw(item["id"])}" data-area="{e_raw(item["area"])}">'
+        f'<li class="it{" done" if item["done"] else ""}" id="{e_raw(dom_id("i", item["id"]))}" data-id="{e_raw(item["id"])}" data-area="{e_raw(item["area"])}" data-business="{e_raw(biz)}">'
         + _tick_form(op, item["id"], item["done"], field=field, email=email, area=area_value)
         + f'<div class="bd"><div class="ttl">{e(item["title"])}</div><div class="meta">{meta}</div>'
         + (note_html(note) if note else "")
@@ -1342,6 +1404,8 @@ def money_html(data, today, area):
     if area != "All":
         rows = [row for row in rows if area_of(row.get("area")) == area]
     if not rows:
+        if isinstance(data, dict) and isinstance(data.get("money_owed"), list):
+            return ""
         body = '<p class="empty">Nothing owed in this data.</p>'
     else:
         body = "<ul>"
@@ -1359,8 +1423,9 @@ def money_html(data, today, area):
             who = e(row.get("who") or "Unknown")
             if href:
                 who = f'<a href="{e_raw(href)}" target="_blank" rel="noopener noreferrer">{who}</a>'
+            legacy_biz = business_key(row.get("business") or row.get("area"))
             body += (
-                f'<li class="money" data-area="{e_raw(area_of(row.get("area")))}">'
+                f'<li class="money biz-{e_raw(legacy_biz)}" data-area="{e_raw(area_of(row.get("area")))}" data-business="{e_raw(legacy_biz)}">'
                 f'<div class="ttl">{readonly_mark()} {who}</div>'
                 f'<div class="meta"><span class="tag">{e(area_of(row.get("area")))}</span>'
                 f'<span class="b">{e(direction)}</span><span class="amt">{e(shown)}</span>'
@@ -1373,6 +1438,117 @@ def money_html(data, today, area):
         f'<section id="money"><h2><span>Money owed <small>{len(rows)}</small></span>'
         f'{readonly_mark()}</h2>{body}</section>'
     )
+
+
+def _amount_number(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.replace(",", "").strip())
+        except ValueError:
+            return None
+    return None
+
+
+def money_owed_html(data, today):
+    """Money owed to Trevor. Only 3D Maritime and FiFi4, with no combined total.
+
+    The key must be present. An empty list, or a list whose rows were all
+    dropped, shows one line instead of an empty box.
+    """
+    if not isinstance(data, dict) or "money_owed" not in data or data.get("money_owed") is None:
+        return ""
+    raw = data.get("money_owed")
+    rows = []
+    if isinstance(raw, list):
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            key = money_business(row.get("business"))
+            if not key:
+                continue
+            rows.append((key, row))
+    head = (
+        '<section id="money-owed"><h2><span>Money owed</span>'
+        f"{readonly_mark()}</h2>"
+    )
+    if not rows:
+        return head + '<p class="empty">Nothing outstanding</p></section>'
+
+    def sort_key(pair):
+        row = pair[1]
+        days = row.get("days_overdue")
+        if isinstance(days, bool) or not isinstance(days, (int, float)):
+            return (1, 0, str(row.get("who") or ""))
+        return (0, -float(days), str(row.get("who") or ""))
+
+    rows.sort(key=sort_key)
+    groups = []
+    for key in MONEY_BUSINESSES:
+        group = [row for biz, row in rows if biz == key]
+        if not group:
+            continue
+        body = "<ul>"
+        totals = {}
+        for row in group:
+            currency = clean_text(row.get("currency") or "")
+            number = _amount_number(row.get("amount"))
+            if number is None:
+                shown = clean_text(row.get("amount"))
+            else:
+                shown = f"{number:,.2f}"
+                if currency:
+                    totals[currency] = totals.get(currency, 0.0) + number
+            if currency and currency not in shown:
+                shown = f"{currency} {shown}".strip()
+            href = safe_href(row.get("url"))
+            who = e(row.get("who") or "Unknown")
+            if href:
+                who = f'<a href="{e_raw(href)}" target="_blank" rel="noopener noreferrer">{who}</a>'
+            days = row.get("days_overdue")
+            has_days = isinstance(days, (int, float)) and not isinstance(days, bool)
+            overdue = ""
+            if has_days:
+                count = int(days)
+                if count > 0:
+                    overdue = f'<span class="b over">{count}d overdue</span>'
+                elif count == 0:
+                    overdue = '<span class="b today">Due today</span>'
+            due_text = ""
+            due_raw = row.get("due") or ""
+            if due_raw:
+                try:
+                    due_day = dt.date.fromisoformat(due_raw)
+                except ValueError:
+                    due_day = None
+                if due_day is not None:
+                    due_text = f'<span class="b">Due {e(day_label(due_day))}</span>'
+            if not has_days:
+                due_text = due_badge(due_raw, today)
+            ref = clean_text(row.get("ref") or "")
+            body += (
+                f'<li class="money biz-{e_raw(key)}" data-business="{e_raw(key)}">'
+                f'<div class="ttl">{readonly_mark()} {who}</div>'
+                f'<div class="meta"><span class="tag biztag biz-{e_raw(key)}">{e(BUSINESS_LABELS[key])}</span>'
+                + (f'<span class="refs">{e(ref)}</span>' if ref else "")
+                + f'<span class="amt">{e(shown)}</span>{overdue}{due_text}'
+                + "</div></li>"
+            )
+        body += "</ul>"
+        subtotals = ""
+        for currency in sorted(totals):
+            subtotals += (
+                f'<p class="subtotal" data-business="{e_raw(key)}" data-currency="{e_raw(currency)}">'
+                f'{e(BUSINESS_LABELS[key])} {e(currency)} {totals[currency]:,.2f}</p>'
+            )
+        groups.append(
+            f'<div class="owed-group biz-{e_raw(key)}" data-business="{e_raw(key)}">'
+            f"<h3>{e(BUSINESS_LABELS[key])}</h3>{body}{subtotals}</div>"
+        )
+    return head + "".join(groups) + "</section>"
 
 
 DEFAULT_MUSK = {
@@ -1631,6 +1807,26 @@ def areas_on_board(data, state):
     return found
 
 
+def business_chips_html():
+    """One tap per business. The page script remembers the choice."""
+    parts = []
+    for key, label in BUSINESS_CHIPS:
+        on = " on" if key == "all" else ""
+        parts.append(
+            f'<button type="button" class="chip{on}" data-business="{e_raw(key)}">{e(label)}</button>'
+        )
+    return f'<nav id="biz" aria-label="Filter by business">{"".join(parts)}</nav>'
+
+
+def brief_html(data):
+    href = _http_href((data or {}).get("notion_brief_url")) if isinstance(data, dict) else None
+    if not href:
+        return ""
+    return (
+        f'<a class="brief" href="{e_raw(href)}" target="_blank" rel="noopener noreferrer">Today\'s brief</a>'
+    )
+
+
 def chips_html(area, data=None, state=None):
     present = areas_on_board(data, state)
     names = ["All", *AREAS]
@@ -1821,7 +2017,39 @@ def eisenhower_blocks(tasks, today, area, group):
     return blocks, len(buckets["delete"])
 
 
+def _draft_href(row):
+    if not isinstance(row, dict):
+        return None
+    for link in row.get("links") or []:
+        if not isinstance(link, dict) or str(link.get("kind") or "").lower() != "draft":
+            continue
+        href = _http_href(link.get("url") or link.get("href"))
+        if href:
+            return href
+    return None
+
+
+def nudge_control(item_id, state, draft_href):
+    """Draft nudge, then Queued, then Draft ready. Nothing here sends mail."""
+    if draft_href:
+        return (
+            f'<a class="btn draftready" href="{e_raw(draft_href)}" target="_blank" '
+            f'rel="noopener noreferrer">Draft ready</a>'
+        )
+    pending = (state or {}).get("nudge_queue") if isinstance(state, dict) else None
+    if isinstance(pending, dict) and isinstance(pending.get(item_id), dict):
+        return '<span class="btn queued">Queued</span>'
+    return (
+        f'<form class="nudge" method="post" action="form/nudge">{_hidden("id", item_id)}'
+        f'<button class="btn" type="submit">Draft nudge</button></form>'
+    )
+
+
 def waiting_html(data, state, today, area):
+    items_by_id = {}
+    for item in (data or {}).get("items") or []:
+        if isinstance(item, dict) and item.get("id"):
+            items_by_id[item["id"]] = item
     source = data.get("waiting_on") if isinstance(data.get("waiting_on"), list) else None
     rows = []
     if source is not None:
@@ -1838,6 +2066,9 @@ def waiting_html(data, state, today, area):
                     "channel": "email" if item.get("kind") in ("email", "draft") else "meeting",
                     "url": ((item.get("links") or [{}])[0] or {}).get("href") if item.get("links") else "",
                     "area": item.get("area") or "Personal",
+                    "links": item.get("links") or [],
+                    "source": item.get("source"),
+                    "business": item.get("business"),
                 })
     todos = (state or {}).get("todos") or {}
     for row in raw_rows:
@@ -1870,14 +2101,21 @@ def waiting_html(data, state, today, area):
         if href:
             title = f'<a href="{e_raw(href)}" target="_blank" rel="noopener noreferrer">{title}</a>'
         day_text = f"{days}d waiting" if days is not None else "date missing"
+        linked = items_by_id.get(row["id"]) if isinstance(items_by_id.get(row["id"]), dict) else {}
+        draft_href = _draft_href(row) or _draft_href(linked)
+        biz = business_key(row.get("business") if row.get("business") not in (None, "") else linked.get("business"))
+        source_row = row if source_key(row) else linked
         body += (
-            f'<li class="it wait{hot}" id="{e_raw(dom_id("i", row["id"]))}" data-id="{e_raw(row["id"])}">'
+            f'<li class="it wait{hot} biz-{e_raw(biz)}" id="{e_raw(dom_id("i", row["id"]))}" data-id="{e_raw(row["id"])}" data-business="{e_raw(biz)}">'
             + _tick_form("todo/toggle", row["id"], False)
             + f'<div class="bd"><div class="ttl">{title}</div>'
             f'<div class="meta"><span class="tag">{e(row.get("channel") or "email")}</span>'
+            f'<span class="tag biztag biz-{e_raw(biz)}">{e(BUSINESS_LABELS.get(biz, "Personal"))}</span>'
+            f'{source_html(source_row)}'
             f'<span>{e(who)}</span><span class="b{" over" if hot else ""}">{e(day_text)}</span>'
             f'<span>since {e(since)}</span></div>'
-            f'<details class="fold"><summary>Snooze</summary>'
+            + nudge_control(row["id"], state, draft_href)
+            + f'<details class="fold"><summary>Snooze</summary>'
             f'<form method="post" action="form/snooze">{_hidden("id", row["id"])}{_hidden("kind", "todo")}'
             f'<label>Back on<input type="date" name="until" value="{e_raw(overlay.get("snooze") or "")}"></label>'
             f'<button class="btn" type="submit">Snooze</button></form></details></div></li>'
@@ -1890,7 +2128,11 @@ def waiting_html(data, state, today, area):
 
 def render_main(data, state, area="All", today=None, zone=None, zone_label=None, weather=None, now=None, rates=None, env=None):
     if zone is None:
-        zone, zone_label = resolve_display(env)
+        located = zone_from_location(data)
+        if located:
+            zone, zone_label = located
+        else:
+            zone, zone_label = resolve_display(env)
     elif not zone_label:
         zone_label = zone_city(getattr(zone, "key", FALLBACK_ZONE))
     today = today or dt.datetime.now(zone).date()
@@ -1922,8 +2164,9 @@ def render_main(data, state, area="All", today=None, zone=None, zone_label=None,
         f'<div class="quad-rest">{blocks["schedule"]}{blocks["delegate"]}{blocks["delete"]}</div>'
     )
     meetings = today_meetings_card(data, zone, zone_label, clock)
+    place = f"{day_label(today)} {zone_label}"
     html_out += (
-        f'<section id="calendar"><h2><span>Today\'s calendar <small>{e(zone_label)}</small></span>'
+        f'<section id="calendar"><h2><span>Today\'s calendar <small>Meetings today {e(place)}</small></span>'
         f'{readonly_mark()}</h2>'
     )
     html_out += meetings if meetings else '<p class="empty">Nothing on today.</p>'
@@ -1942,6 +2185,7 @@ def render_main(data, state, area="All", today=None, zone=None, zone_label=None,
         html_out += f'<details class="keep"><summary>Snoozed ({len(snoozed)})</summary>' + list_html(snoozed, today, area, False) + "</details>"
     html_out += f'<details id="donebox" class="keep"><summary>Done ({len(done)})</summary>' + list_html(done, today, area, False) + "</details>"
     html_out += money_html(data, today, area)
+    html_out += money_owed_html(data, today)
     ritual, _ritual_zone = ritual_day(env, data, clock)
     questions = (state or {}).get("questions") if isinstance(state, dict) else None
     checked = questions.get(ritual) if isinstance(questions, dict) else None
@@ -2044,8 +2288,12 @@ def json_for_script(rates):
 
 
 def fill(template, data, state, area="All", today=None, env=None, weather=None, now=None, rates=None):
-    zone, zone_label = resolve_display(env)
-    _label, home_key = home_clock(env)
+    located = zone_from_location(data)
+    if located:
+        zone, zone_label = located
+    else:
+        zone, zone_label = resolve_display(env)
+    _label, home_key = here_fallback(env, data, today)
     moment = now or dt.datetime.now(dt.timezone.utc)
     if getattr(moment, "tzinfo", None) is None:
         moment = moment.replace(tzinfo=dt.timezone.utc)
@@ -2059,6 +2307,8 @@ def fill(template, data, state, area="All", today=None, env=None, weather=None, 
         template.replace("<!--PRE_MAIN-->", main)
         .replace("<!--PRE_JARVIS-->", jarvis)
         .replace("<!--PRE_CHIPS-->", chips_html(area, data, state))
+        .replace("<!--PRE_BIZ-->", business_chips_html())
+        .replace("<!--PRE_BRIEF-->", brief_html(data))
         .replace("<!--PRE_CLOCKS-->", clocks_html(moment, env=env, data=data, today=clock_day))
         .replace("<!--PRE_HOME_TZ-->", e_raw(home_key))
         .replace("<!--PRE_COUNTS-->", e(counts))

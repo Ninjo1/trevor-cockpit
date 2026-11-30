@@ -30,6 +30,8 @@
   --ech: #3aa0ff;
   --fif: #ff6b78;
   --per: #3fe09a;
+  --dm: #ff9f1c;
+  --llc: #c084fc;
   color-scheme: dark;
 }
 html.light {
@@ -45,6 +47,8 @@ html.light {
   --ech: #0a58a6;
   --fif: #b3261e;
   --per: #0b7a47;
+  --dm: #c2410c;
+  --llc: #7e22ce;
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -179,6 +183,53 @@ main {
 .chip[data-area="Echandia"].on { background: var(--ech); color: #fff; }
 .chip[data-area="FiFi4"].on { background: var(--fif); color: #fff; }
 .chip[data-area="Personal"].on { background: var(--per); color: #07140d; }
+#biz { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0 4px; -webkit-overflow-scrolling: touch; }
+#biz .chip { font-size: 16px; }
+#biz .chip[data-business="echandia"] { border-color: var(--ech); }
+#biz .chip[data-business="fifi4"] { border-color: var(--fif); }
+#biz .chip[data-business="3dm"] { border-color: var(--dm); }
+#biz .chip[data-business="554"] { border-color: var(--llc); }
+#biz .chip[data-business="personal"] { border-color: var(--per); }
+#biz .chip.on[data-business="all"] { background: var(--t); color: var(--bg); }
+#biz .chip.on[data-business="echandia"] { background: var(--ech); color: #fff; }
+#biz .chip.on[data-business="fifi4"] { background: var(--fif); color: #fff; }
+#biz .chip.on[data-business="3dm"] { background: var(--dm); color: #1a1200; }
+#biz .chip.on[data-business="554"] { background: var(--llc); color: #fff; }
+#biz .chip.on[data-business="personal"] { background: var(--per); color: #04140c; }
+@media (min-width: 768px) {
+  #biz { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow: visible; }
+  .clk b { font-size: 14px; }
+  .ct { font-size: 18px; }
+  .ttl { font-size: 20px; }
+}
+li.it[data-business="echandia"] { box-shadow: inset 8px 0 0 var(--ech); }
+li.it[data-business="fifi4"] { box-shadow: inset 8px 0 0 var(--fif); }
+li.it[data-business="3dm"] { box-shadow: inset 8px 0 0 var(--dm); }
+li.it[data-business="554"] { box-shadow: inset 8px 0 0 var(--llc); }
+li.it[data-business="personal"] { box-shadow: inset 8px 0 0 var(--per); }
+.tag.biz-echandia { background: var(--ech); color: #fff; }
+.tag.biz-fifi4 { background: var(--fif); color: #fff; }
+.tag.biz-3dm { background: var(--dm); color: #1a1200; }
+.tag.biz-554 { background: var(--llc); color: #fff; }
+.tag.biz-personal { background: var(--per); color: #04140c; }
+a.src-tag, span.src-tag {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px;
+  border: 1.5px solid var(--t); border-radius: 8px; text-decoration: none;
+  font-size: 14px; font-weight: 750; color: var(--t);
+}
+a.brief {
+  min-height: 48px; padding: 0 18px; border-radius: 12px; background: var(--c); color: #041018;
+  font-weight: 800; font-size: 17px; text-decoration: none; display: inline-flex; align-items: center;
+}
+form.nudge { margin: 8px 0 0; }
+form.nudge .btn, a.btn.draftready, .btn.queued { min-height: 48px; padding: 0 16px; font-size: 17px; }
+.btn.queued { background: var(--a); color: #1a1200; }
+.owed-group { margin: 10px 0 16px; padding: 4px 0 4px 12px; }
+.owed-group.biz-3dm { box-shadow: inset 8px 0 0 var(--dm); }
+.owed-group.biz-fifi4 { box-shadow: inset 8px 0 0 var(--fif); }
+.owed-group h3 { font-size: 16px; }
+.subtotal, #money-owed .amt { font-size: 18px; font-weight: 800; color: var(--t); }
+#money-owed .empty { font-size: 18px; color: var(--t); }
 .bn {
   border: 1px solid var(--r); border-radius: 12px; padding: 14px 16px; margin: 4px 0 16px;
   background: linear-gradient(90deg, #3a0d14, #140a0e);
@@ -393,6 +444,7 @@ footer { margin-top: 28px; font-size: 14px; }
   <div class="top">
     <h1><span class="mark" aria-hidden="true"></span>TREVOR SMALL · COCKPIT</h1>
     <div class="tools">
+      <!--PRE_BRIEF-->
       <button id="theme" type="button">Light</button>
       <a class="tool" href="/logout">Sign out</a>
     </div>
@@ -412,6 +464,7 @@ footer { margin-top: 28px; font-size: 14px; }
   <div class="clocks" id="clocks" data-home-tz="<!--PRE_HOME_TZ-->"><!--PRE_CLOCKS--></div>
 </header>
 <div id="status">
+  <!--PRE_BIZ-->
   <!--PRE_CHIPS-->
   <span id="counts"><!--PRE_COUNTS--></span>
   <span id="save" role="status"></span>
@@ -472,6 +525,7 @@ footer { margin-top: 28px; font-size: 14px; }
     app.querySelectorAll("details.keep").forEach((node, index) => {
       if (index < keep.length) node.open = keep[index];
     });
+    paintBusiness();
   }
 
   async function applyArea(next, fallbackHref, chosen) {
@@ -614,6 +668,8 @@ footer { margin-top: 28px; font-size: 14px; }
         until: data.get("until") || "",
         clear: data.get("clear") === "1"
       };
+    } else if (op === "nudge") {
+      body = { id: data.get("id") };
     } else {
       body = { id: data.get("id"), done: data.get("done") === "1" };
     }
@@ -632,7 +688,7 @@ footer { margin-top: 28px; font-size: 14px; }
       await refresh();
     } catch (err) {
       row.classList.remove("busy");
-      if (op === "todo/toggle" || op === "email/handled" || op === "question/toggle") {
+      if (op === "nudge" || op === "todo/toggle" || op === "email/handled" || op === "question/toggle") {
         submitViaFrame(form);
         setSave("ok", "Saved");
         return;
@@ -711,96 +767,32 @@ footer { margin-top: 28px; font-size: 14px; }
     });
   }
 
-  function deviceZone() {
-    let detected = "";
-    try { detected = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (err) { return ""; }
-    const upper = detected.toUpperCase();
-    if (!detected || upper === "UTC" || upper === "ETC/UTC" || upper === "ETC/GMT" || upper === "GMT") return "";
-    try {
-      Intl.DateTimeFormat("en-US", { timeZone: detected }).format(new Date());
-    } catch (err) {
-      return "";
-    }
-    return detected;
-  }
+  const BUSINESS_KEYS = ["all", "echandia", "fifi4", "3dm", "554", "personal"];
+  let business = "all";
+  try {
+    const storedBiz = localStorage.getItem("cockpit-business");
+    if (BUSINESS_KEYS.indexOf(storedBiz) !== -1) business = storedBiz;
+  } catch (err) {}
 
-  function zoneCity(zone) {
-    return (zone.split("/").pop() || zone).replace(/_/g, " ");
-  }
-
-  function setClockRole(node, text) {
-    let role = node.querySelector(".role");
-    if (!text) {
-      if (role) role.remove();
-      return;
-    }
-    if (!role) {
-      role = document.createElement("span");
-      role.className = "role";
-      node.appendChild(role);
-    }
-    role.textContent = text;
-  }
-
-  function roleList(node) {
-    return (node.dataset.role || "").split(/\s+/).filter(Boolean);
-  }
-
-  function ensureDeviceClock() {
-    const box = byId("clocks");
-    if (!box) return;
-    const detected = deviceZone();
-    if (!detected) return;
-    const chips = () => [...box.querySelectorAll(".clk")];
-
-    function releaseHere(node) {
-      const roles = roleList(node).filter((role) => role !== "here");
-      node.classList.remove("current");
-      if (!roles.length) {
-        node.remove();
-        return;
-      }
-      node.dataset.role = roles.join(" ");
-      if (roles.includes("home")) setClockRole(node, "Home");
-      else setClockRole(node, "");
-    }
-
-    const match = chips().find((node) => node.dataset.tz === detected);
-    if (match) {
-      chips().forEach((node) => {
-        if (node !== match && roleList(node).includes("here")) releaseHere(node);
-      });
-      const roles = new Set(roleList(match));
-      roles.add("here");
-      match.dataset.role = [...roles].join(" ");
-      match.classList.add("current");
-      setClockRole(match, "Here");
-      chips().forEach((node) => {
-        if (node !== match) node.classList.remove("current");
-      });
-      return;
-    }
-
-    chips().forEach((node) => {
-      if (roleList(node).includes("here")) releaseHere(node);
+  function paintBusiness() {
+    document.querySelectorAll("#biz [data-business]").forEach((node) => {
+      node.classList.toggle("on", node.dataset.business === business);
     });
-    const card = document.createElement("div");
-    card.className = "clk current";
-    card.dataset.tz = detected;
-    card.dataset.role = "here";
-    const name = document.createElement("b");
-    name.textContent = zoneCity(detected);
-    const time = document.createElement("span");
-    time.className = "ct";
-    const day = document.createElement("span");
-    day.className = "cd";
-    const role = document.createElement("span");
-    role.className = "role";
-    role.textContent = "Here";
-    card.append(name, time, day, role);
-    box.insertBefore(card, box.firstChild);
+    if (!app) return;
+    app.querySelectorAll("[data-business]").forEach((node) => {
+      node.hidden = business !== "all" && node.dataset.business !== business;
+    });
   }
-  ensureDeviceClock();
+
+  document.addEventListener("click", (ev) => {
+    const chip = ev.target.closest("#biz [data-business]");
+    if (!chip) return;
+    business = chip.dataset.business || "all";
+    try { localStorage.setItem("cockpit-business", business); } catch (err) {}
+    paintBusiness();
+  });
+  paintBusiness();
+
   tick();
   setInterval(tick, 30000);
 

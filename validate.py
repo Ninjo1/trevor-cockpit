@@ -5,6 +5,9 @@ place. restaurants is required.
 """
 import datetime as dt
 import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from shape import SOURCE_KINDS
 
 ITEM_KINDS = {"task", "email", "draft", "meeting", "money"}
 SECTIONS = {"now", "open", "waiting", "watch", "owed", "money"}
@@ -79,7 +82,37 @@ def validate_data(obj):
         _upgrades(obj["upgrades"])
     if "watches" in obj and obj["watches"] is not None:
         _watches(obj["watches"])
+    if "location" in obj and obj["location"] is not None:
+        _location(obj["location"])
+    if "notion_brief_url" in obj and obj["notion_brief_url"] not in (None, ""):
+        _http_url(obj["notion_brief_url"], "notion_brief_url")
+    if "money_owed" in obj and obj["money_owed"] is not None:
+        _money_owed(obj["money_owed"])
     return obj
+
+
+def _iana(value, field):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must be an IANA time zone")
+    try:
+        ZoneInfo(value.strip())
+    except (ZoneInfoNotFoundError, ValueError, OSError) as ex:
+        raise ValueError(f"{field} must be an IANA time zone") from ex
+
+
+def _location(loc):
+    if isinstance(loc, str):
+        _iana(loc, "location")
+        return
+    if not isinstance(loc, dict):
+        raise ValueError("location must be an object")
+    if "label" in loc and loc["label"] is not None and not isinstance(loc["label"], str):
+        raise ValueError("location.label must be a string")
+    if "name" in loc and loc["name"] is not None and not isinstance(loc["name"], str):
+        raise ValueError("location.name must be a string")
+    tz = loc.get("tz") or loc.get("zone") or loc.get("timezone")
+    if tz not in (None, ""):
+        _iana(tz, "location.tz")
 
 
 def _http_url(value, field):
@@ -198,6 +231,24 @@ def _items(items):
             raise ValueError(f"items[{index}].webLink must be a string")
         if item.get("area") and item["area"] not in AREAS_HINT and len(item["area"]) > 40:
             raise ValueError(f"items[{index}].area is too long")
+        if "business" in item and item["business"] is not None and not isinstance(item["business"], str):
+            raise ValueError(f"items[{index}].business must be a string")
+        if "dupe_of" in item and item["dupe_of"] not in (None, ""):
+            _loose_id(item.get("dupe_of"), 81, f"items[{index}].dupe_of")
+        if "source" in item and item["source"] is not None:
+            _source(item["source"], index)
+
+
+def _source(source, index):
+    field = f"items[{index}].source"
+    if not isinstance(source, dict):
+        raise ValueError(f"{field} must be an object")
+    kind = source.get("kind")
+    if not isinstance(kind, str) or kind.strip().lower() not in SOURCE_KINDS:
+        raise ValueError(f"{field}.kind must be todoist, clickup, notion, email, or calendar")
+    _loose_id(source.get("id"), 200, f"{field}.id")
+    if "url" in source and source["url"] not in (None, ""):
+        _http_url(source.get("url"), f"{field}.url")
 
 
 def _calendar(events):
@@ -247,6 +298,34 @@ def _money(rows):
             not isinstance(row["due"], str) or not DUE.fullmatch(row["due"])
         ):
             raise ValueError(f"money[{index}].due must be YYYY-MM-DD")
+
+
+def _money_owed(rows):
+    if not isinstance(rows, list):
+        raise ValueError("money_owed must be a list")
+    if len(rows) > 500:
+        raise ValueError("money_owed is too long")
+    seen = set()
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"money_owed[{index}] must be an object")
+        _loose_id(row.get("id"), 80, f"money_owed[{index}].id")
+        if row["id"] in seen:
+            raise ValueError("duplicate money_owed id")
+        seen.add(row["id"])
+        for key in ("who", "business", "ref", "currency"):
+            if key in row and row[key] is not None and not isinstance(row[key], str):
+                raise ValueError(f"money_owed[{index}].{key} must be a string")
+        if "amount" in row and row["amount"] is not None and not isinstance(row["amount"], str) and not _number(row["amount"]):
+            raise ValueError(f"money_owed[{index}].amount must be a string or number")
+        if "due" in row and row["due"] not in (None, "") and (
+            not isinstance(row["due"], str) or not DUE.fullmatch(row["due"])
+        ):
+            raise ValueError(f"money_owed[{index}].due must be YYYY-MM-DD")
+        if "days_overdue" in row and row["days_overdue"] is not None and not _number(row["days_overdue"]):
+            raise ValueError(f"money_owed[{index}].days_overdue must be a number")
+        if "url" in row and row["url"] not in (None, ""):
+            _http_url(row.get("url"), f"money_owed[{index}].url")
 
 
 def _moment(value, field):

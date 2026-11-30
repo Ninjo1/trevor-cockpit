@@ -37,13 +37,13 @@ To put the board on the iPhone home screen, open it in Safari, then Share, then 
 | `INGEST_TOKEN` | Render dashboard, secret | Bearer token for `POST /api/ingest`, `GET` and `POST /api/done-sync`, and an alternate login for `GET /api/state` |
 | `VOICE_PICKUP_TOKEN` | Render dashboard, secret | Bearer token for the voice draft pickup routes and `GET /api/events`. Leave it unset until you choose a value. If it is unset those routes return 503 |
 | `DATA_DIR` | Blueprint, value `/var/data` | Disk directory for `state.json`, `data.json`, and backups |
-| `HOME_TZ` | Render dashboard | Current location, the Here clock, not Vancouver. Vancouver is always the Home clock. These names stay as they are. Robbins questions reset at midnight in this zone, or in today's payload location zone when that place includes a time zone. If neither is set, that reset uses Asia/Bangkok. Example: `Asia/Bangkok` |
+| `HOME_TZ` | Render dashboard | Current location, the Here clock, not Vancouver. Vancouver is always the Home clock. These names stay as they are. Robbins questions reset at midnight in this zone, or in today's payload `location.tz` when that place includes a time zone. If neither is set, that reset uses America/Vancouver (White Rock BC). Example: `America/Vancouver` |
 | `HOME_LABEL` | Render dashboard, optional | City name for the current location. If empty, the city is taken from the zone (`Asia/Bangkok` becomes Bangkok). This is not the Vancouver home label |
 | `DISPLAY_TZ` | Render dashboard | Zone for calendar times, which day an event falls on, due badges, and the refreshed line. If empty, `HOME_TZ` is used, then `America/Vancouver` |
 
 One of `BASIC_AUTH_PASS_SHA256` or `BASIC_AUTH_PASS` must be set or the app refuses to serve.
 
-The board shows three slim clocks in one row: where you are, Vancouver, and Amsterdam. Where you are uses the device time zone and is marked Here. If the device zone is unknown, the page uses today's payload location when that place includes a time zone, then `HOME_TZ`. Vancouver is marked Home. Amsterdam is the third clock. San Diego is not shown. If where you are is already Vancouver or Amsterdam, that clock is marked Here and is not repeated. These three variables are already set on the running service. This repo does not change them.
+The board shows three clocks in one row: the current location, Vancouver, and Amsterdam. Current location comes from the payload `location` object (`label` and `tz`). When that is missing, a dated place in the payload is used, then `HOME_TZ`, then White Rock BC in America/Vancouver. Vancouver is marked Home. Amsterdam is the third clock. San Diego is not shown. Bangkok is not a default. If the current location is already the Vancouver or Amsterdam clock, that clock is marked Here and is not repeated. White Rock and Vancouver share a time zone and still show as two clocks. The device time zone does not replace these clocks.
 
 Local run:
 
@@ -200,7 +200,13 @@ A scheduled job can post this shape. Omit a key to hide that card. `quadrant` ma
 
 `waiting_on` is mail you sent or decisions other people owe you: `who`, `what`, `since` (`YYYY-MM-DD`), `channel` (`email`, `meeting`, or `slack`), `url`, and `id`. Rows older than 5 days are highlighted.
 
-`restaurant_locations` is a list of `{name, from, until, currency, eat, delivery}`. Optional `tz` is an IANA zone. The page shows the range that contains today. `from` and `until` are inclusive. Prices in THB or JPY also show an approximate CAD figure from the live rate. If this list is absent, the flat `restaurants` object is used. When the browser cannot read a device zone, a location for today that includes `tz` (or a top-level `location` object with `name` and `tz`) is the Here clock. Otherwise `HOME_TZ` is used.
+`restaurant_locations` is a list of `{name, from, until, currency, eat, delivery}`. Optional `tz` is an IANA zone. The page shows the range that contains today. `from` and `until` are inclusive. Prices in THB or JPY also show an approximate CAD figure from the live rate. If this list is absent, the flat `restaurants` object is used. The current-location clock uses a top-level `location` object when it includes `tz`. Otherwise a restaurant place for today that includes `tz` is used, then `HOME_TZ`, then White Rock BC.
+
+`location` is `{"label": "White Rock BC", "tz": "America/Vancouver"}`. `notion_brief_url` is an https link for the Today's brief button. Omit it to hide the button. Each item may set `business` to `echandia`, `fifi4`, `3dm`, `554`, or `personal` (missing means personal). Each item may set `source` to `{"kind": "todoist"|"clickup"|"notion"|"email"|"calendar", "id", "url"}`. A later item with the same source kind and id is dropped. `dupe_of` hides that item when the other id is in the same push. Done ticks stay keyed by item id.
+
+`money_owed` is money owed to Trevor: `[{id, who, business, ref, amount, currency, due, days_overdue, url}]`. Only `3dm` and `fifi4` are stored. Echandia, Trustara, TRD, and anything else are dropped and are not shown. The section lists those two businesses apart, with a currency subtotal inside each one. An empty list shows "Nothing outstanding".
+
+Waiting rows can include a `links` entry `{kind: "draft", url}` (an Outlook draft web link). The board shows Draft ready and does not send mail. `POST /api/nudge` with `{id}` queues a draft request. `GET /api/nudge-queue` and `POST /api/nudge-queue` with `{acks: [ids]}` use the ingest bearer or Basic auth, same as `/api/done-sync`.
 
 `jarvis.on_fire` and `jarvis.decision` are the two lines at the top. `jarvis.numbers` or `numbers` supplies up to five figures. Each number may set `status` to `red`, `amber`, or `green`.
 
@@ -295,6 +301,9 @@ A minimal restaurants object, if the morning file does not have one yet:
 | GET | `/api/done-sync` | Bearer or Basic | Pending board ticks not yet acked to Notion |
 | POST | `/api/done-sync` | Bearer or Basic | Ack pending ticks by `ids` or `acks` |
 | POST | `/api/todo/toggle` | Basic | `{id, done}` |
+| POST | `/api/nudge` | Basic | `{id}` queues a waiting-row draft request. No mail is sent |
+| GET | `/api/nudge-queue` | Bearer or Basic | Pending nudge ids |
+| POST | `/api/nudge-queue` | Bearer or Basic | `{acks: [ids]}` drops those ids, same rules as `/api/done-sync` |
 | POST | `/api/todo/add` | Basic | `{title, area, due, notes}` |
 | POST | `/api/todo/edit` | Basic | `{id, title, area, due, notes}` |
 | POST | `/api/email/handled` | Basic | `{id, handled}` |
