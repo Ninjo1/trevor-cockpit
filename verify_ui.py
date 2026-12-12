@@ -45,6 +45,9 @@ def check(base, user, password):
     report["healthz"] = status
     status, body = request(base + "/")
     report["root_without_auth"] = status
+    report["root_shows_sign_in"] = 'name="password"' in body.decode("utf-8", "replace")
+    status, body = request(base + "/api/state")
+    report["api_without_auth"] = status
     status, body = request(base + "/", headers=auth)
     page = body.decode("utf-8", "replace")
     report["page"] = status
@@ -69,7 +72,7 @@ def check(base, user, password):
     failures = []
     if report["healthz"] != 200:
         failures.append("healthz")
-    if report["root_without_auth"] != 401:
+    if report["api_without_auth"] != 401 or not report["root_shows_sign_in"]:
         failures.append("auth")
     if report["page"] != 200:
         failures.append("page")

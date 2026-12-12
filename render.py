@@ -511,6 +511,10 @@ def row_links_html(item):
     if email_href:
         parts.append(_anchor(email_href, "Open email"))
     used = {email_href} if email_href else set()
+    source = item.get("source") if isinstance(item.get("source"), dict) else {}
+    source_href = _http_href(source.get("url"))
+    if source_href:
+        used.add(source_href)
     for href, label in _description_links(links):
         if href in used:
             continue
@@ -548,12 +552,32 @@ def row_links_html(item):
     return '<div class="rowlinks">' + '<span class="dot"> · </span>'.join(parts) + "</div>"
 
 
-def note_html(note):
-    text = e(note)
+NOTE_PREFIX = re.compile(r"^\s*From Reminders:\s*(?:(?:ENA|Reminders)\b\s*)?", re.I)
+NOTE_STEP = re.compile(r"\s+(?=\d{1,2}\.\s)")
+
+
+def note_parts(note):
+    """First line for the card, then every line for the tap. The source tag already names Reminders."""
+    text = NOTE_PREFIX.sub("", str(note or "")).strip()
     if not text:
+        return "", []
+    lines = []
+    for raw in text.splitlines():
+        lines.extend(part.strip() for part in NOTE_STEP.split(raw) if part.strip())
+    return (lines[0] if lines else text), lines
+
+
+def note_html(note):
+    first, lines = note_parts(note)
+    if not first:
         return ""
+    rest = "".join(f"<p>{e(line)}</p>" for line in lines) if len(lines) > 1 else ""
+    if not rest and len(first) <= 90:
+        return f'<div class="note"><span class="noteline">{e(first)}</span></div>'
+    body = rest or f"<p>{e(first)}</p>"
     return (
-        f'<details class="note"><summary><span class="noteline">{text}</span></summary></details>'
+        f'<details class="note"><summary><span class="noteline">{e(first)}</span></summary>'
+        f'<div class="notebody">{body}</div></details>'
     )
 
 
@@ -639,13 +663,23 @@ def source_html(item):
     return f'<span class="src-tag src-{e_raw(kind)}">{e(label)}</span>'
 
 
+def same_label(area, business_label):
+    """True when the area tag would repeat the business tag, such as Echandia twice."""
+    a = re.sub(r"[^a-z0-9]+", "", str(area or "").lower())
+    b = re.sub(r"[^a-z0-9]+", "", str(business_label or "").lower())
+    return bool(a and b) and (a == b or a.startswith(b) or b.startswith(a))
+
+
 def item_html(item, today, area_query):
     email = item.get("kind") in ("email", "draft")
     op = "email/handled" if email else "todo/toggle"
     field = "handled" if email else "done"
     biz = item.get("business") or "personal"
-    meta = f'<span class="tag t-{e_raw(str(item["area"]).lower().split()[0])}">{e(item["area"])}</span>'
-    meta += f'<span class="tag biztag biz-{e_raw(biz)}">{e(BUSINESS_LABELS.get(biz, "Personal"))}</span>'
+    biz_label = BUSINESS_LABELS.get(biz, "Personal")
+    meta = ""
+    if not same_label(item["area"], biz_label):
+        meta += f'<span class="tag t-{e_raw(str(item["area"]).lower().split()[0])}">{e(item["area"])}</span>'
+    meta += f'<span class="tag biztag biz-{e_raw(biz)}">{e(biz_label)}</span>'
     meta += source_html(item)
     if not item["done"]:
         meta += due_badge(item.get("due"), today)
@@ -1841,6 +1875,17 @@ def chips_html(area, data=None, state=None):
     return f'<nav id="chips" aria-label="Filter by area">{"".join(parts)}</nav>'
 
 
+def area_bar_html(area):
+    """The business row is the one filter. An old ?area= link still works and shows how to clear it."""
+    if not area or area == "All":
+        return ""
+    return (
+        '<nav id="chips" aria-label="Area from link">'
+        '<a class="chip" data-area="All" href="./">Show all</a>'
+        f'<a class="chip on" data-area="{e(area)}" href="./?area={quote(area)}">{e(area)}</a></nav>'
+    )
+
+
 def _snoozed(item, today):
     snooze = item.get("snooze")
     return bool(snooze and isinstance(snooze, str) and snooze > today.isoformat())
@@ -1943,6 +1988,26 @@ def _status_class(number):
     return "green"
 
 
+def board_counts(numbers, tasks, today):
+    """The Do now tile uses the board's own rows, so the tile and the list agree."""
+    if not isinstance(numbers, list):
+        return numbers
+    buckets, _hidden = eisenhower_buckets(list(tasks), today)
+    out = []
+    for number in numbers:
+        label = str((number or {}).get("label") or "").strip().lower() if isinstance(number, dict) else ""
+        if label.startswith("do now"):
+            number = {
+                **number,
+                "value": str(len(buckets["do_now"])),
+                "sub": f'{len(buckets["schedule"])} schedule, {len(buckets["delegate"])} delegate, '
+                f'{len(buckets["delete"])} delete',
+            }
+            number.pop("source", None)
+        out.append(number)
+    return out
+
+
 def jarvis_html(data, tasks, today):
     jarvis = data.get("jarvis") if isinstance(data.get("jarvis"), dict) else {}
     do_now = [item for item in tasks if derive_quadrant(item, today) == "do_now" and not item.get("done")]
@@ -1964,6 +2029,7 @@ def jarvis_html(data, tasks, today):
                 "status": "amber",
                 "sub": "From the money list",
             }]
+    numbers = board_counts(numbers, tasks, today)
     cards = ""
     if numbers:
         for number in numbers[:5]:
@@ -1996,24 +2062,67 @@ def quadrant_html(items, today, area, group):
     return html_out
 
 
-def quadrant_block(key, rows, today, area, group):
+FOLDED = ("schedule", "delegate", "delete")
+STALE_DELETE_DAYS = 30
+
+
+def stale_delete(item, today):
+    """An automatic Delete row whose due date passed more than 30 days ago. Manual moves always show."""
+    if item.get("quadrant_manual") or item.get("custom"):
+        return False
+    try:
+        due = dt.date.fromisoformat(str(item.get("due") or ""))
+    except ValueError:
+        return False
+    return (today - due).days > STALE_DELETE_DAYS
+
+
+def quadrant_block(key, rows, today, area, group, hidden=0):
+    note = ""
+    if hidden:
+        noun = "item" if hidden == 1 else "items"
+        verb = "is" if hidden == 1 else "are"
+        note = (
+            f'<p class="quad-hidden">{hidden} {noun} more than {STALE_DELETE_DAYS} days past due {verb} not shown. '
+            "They stay in their own app.</p>"
+        )
     if not rows:
-        return f'<p class="quad-line" id="quadrant-{key}">{e(QUAD_LABELS[key])}: nothing.</p>'
+        return f'<p class="quad-line" id="quadrant-{key}">{e(QUAD_LABELS[key])}: nothing.</p>' + note
+    body = quadrant_html(rows, today, area, group) + note
+    if key in FOLDED:
+        return (
+            f'<details class="keep quad q-{key}" id="quadrant-{key}">'
+            f'<summary><span>{e(QUAD_LABELS[key])} <small>{len(rows)}</small></span></summary>'
+            + body
+            + "</details>"
+        )
     return (
         f'<section class="quad q-{key}" id="quadrant-{key}">'
         f'<h2>{e(QUAD_LABELS[key])} <small>{len(rows)}</small></h2>'
-        + quadrant_html(rows, today, area, group)
+        + body
         + "</section>"
     )
 
 
-def eisenhower_blocks(tasks, today, area, group):
+def eisenhower_buckets(tasks, today):
     buckets = {key: [] for key in QUADRANTS}
+    hidden = 0
     for item in tasks:
         resolved = derive_quadrant(item, today)
         item["quadrant_resolved"] = resolved
+        if resolved == "delete" and stale_delete(item, today):
+            hidden += 1
+            continue
         buckets[resolved].append(item)
-    blocks = {key: quadrant_block(key, buckets[key], today, area, group) for key in QUADRANTS}
+    return buckets, hidden
+
+
+def eisenhower_blocks(tasks, today, area, group):
+    buckets, hidden = eisenhower_buckets(tasks, today)
+    blocks = {
+        key: quadrant_block(key, buckets[key], today, area, group, hidden if key == "delete" else 0)
+        for key in QUADRANTS
+    }
     return blocks, len(buckets["delete"])
 
 
@@ -2306,7 +2415,7 @@ def fill(template, data, state, area="All", today=None, env=None, weather=None, 
     return (
         template.replace("<!--PRE_MAIN-->", main)
         .replace("<!--PRE_JARVIS-->", jarvis)
-        .replace("<!--PRE_CHIPS-->", chips_html(area, data, state))
+        .replace("<!--PRE_CHIPS-->", area_bar_html(area if area in AREAS or area in FILTER_AREAS else "All"))
         .replace("<!--PRE_BIZ-->", business_chips_html())
         .replace("<!--PRE_BRIEF-->", brief_html(data))
         .replace("<!--PRE_CLOCKS-->", clocks_html(moment, env=env, data=data, today=clock_day))

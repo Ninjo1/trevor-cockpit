@@ -1133,7 +1133,7 @@ class RedesignTests(unittest.TestCase):
         self.assertLess(html.find("Draft ready"), html.find("Open email"))
         self.assertLess(html.find("Open email"), html.find("ClickUp sample"))
         self.assertIn('class="draftready"', html)
-        self.assertIn('details class="note"', html)
+        self.assertIn('class="note"', html)
         self.assertIn("Asking for a sample date", html)
         head, tail = html.split("+2 more", 1)
         self.assertIn("File1.pdf", head)
@@ -2476,3 +2476,98 @@ class BoardFitTests(HttpCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BoardCleanupTests(unittest.TestCase):
+    TODAY = dt.date(2026, 12, 11)
+
+    def _data(self, items, numbers=None):
+        return {
+            "items": items,
+            "calendar": [],
+            "restaurants": {"city": "", "as_of": "", "eat": [], "delivery": []},
+            "jarvis": {"numbers": numbers or []},
+        }
+
+    def _task(self, tid, title, **extra):
+        row = {"id": tid, "title": title, "area": "Echandia", "business": "echandia", "kind": "task",
+               "section": "open", "due": "", "done": False, "links": []}
+        row.update(extra)
+        return row
+
+    def test_schedule_delegate_delete_fold_and_old_delete_rows_hide(self):
+        items = [
+            self._task("A", "Do it now", important=True, due="2026-12-11"),
+            self._task("B", "Plan it later", important=True, due="2026-12-30"),
+            self._task("C", "Old drop", quadrant="delete", due="2026-10-01"),
+            self._task("D", "Recent drop", quadrant="delete", due="2026-11-30"),
+            self._task("E", "Undated drop", section="watch"),
+        ]
+        html, _counts, _jarvis = render.render_main(self._data(items), fresh_state(), today=self.TODAY)
+        self.assertIn('<section class="quad q-do_now" id="quadrant-do_now">', html)
+        self.assertIn('<details class="keep quad q-schedule" id="quadrant-schedule">', html)
+        self.assertIn('<details class="keep quad q-delete" id="quadrant-delete">', html)
+        self.assertNotIn("Old drop", html)
+        self.assertIn("Recent drop", html)
+        self.assertIn("Undated drop", html)
+        self.assertIn("1 item more than 30 days past due is not shown", html)
+        from actions import apply
+        state = fresh_state()
+        apply(state, "todo/quadrant", {"id": "C", "quadrant": "delete"}, "2026-12-11T00:00:00Z")
+        moved, _counts, _jarvis = render.render_main(self._data(items), state, today=self.TODAY)
+        self.assertIn("Old drop", moved)
+
+    def test_do_now_tile_matches_the_list(self):
+        items = [
+            self._task("A", "Do it now", important=True, due="2026-12-11"),
+            self._task("B", "Also now", important=True, due="2026-12-10"),
+            self._task("W", "Waiting row", important=True, due="2026-12-10", section="waiting"),
+            self._task("S", "Snoozed row", important=True, due="2026-12-10"),
+        ]
+        state = fresh_state()
+        state["todos"]["S"] = {"snooze": "2026-12-20"}
+        numbers = [{"label": "Do now open", "value": "15", "sub": "240 schedule, 13 delegate, 18 delete"},
+                   {"label": "Overdue tasks", "value": "67"}]
+        html, counts, jarvis = render.render_main(self._data(items, numbers), state, today=self.TODAY)
+        self.assertIn('<h2>Do now <small>2</small></h2>', html)
+        self.assertIn('<div class="nv">2</div>', jarvis)
+        self.assertIn("0 schedule, 0 delegate, 0 delete", jarvis)
+        self.assertNotIn(">15<", jarvis)
+        self.assertIn('<div class="nv">67</div>', jarvis)
+        self.assertTrue(counts.startswith("2 now"))
+
+    def test_one_filter_row_and_one_tag_per_card(self):
+        items = [
+            self._task("A", "Echandia row", important=True, due="2026-12-11",
+                       source={"kind": "todoist", "url": "https://app.todoist.com/app/task/x1"},
+                       links=[{"kind": "web", "href": "https://app.todoist.com/app/task/x1", "label": "Todoist"}]),
+            self._task("B", "Mixed row", important=True, due="2026-12-11", area="Personal", business="3dm"),
+        ]
+        page = render.fill(open(os.path.join(ROOT, "app.html"), encoding="utf-8").read(),
+                           self._data(items), fresh_state(), today=self.TODAY)
+        self.assertIn('id="biz"', page)
+        self.assertNotIn('id="chips"', page)
+        row = page.split('data-id="A"', 1)[1].split("</li>", 1)[0]
+        self.assertEqual(row.count(">Echandia</span>"), 1)
+        self.assertEqual(row.count("app.todoist.com/app/task/x1"), 1)
+        mixed = page.split('data-id="B"', 1)[1].split("</li>", 1)[0]
+        self.assertIn(">Personal</span>", mixed)
+        self.assertIn(">3D Maritime</span>", mixed)
+        linked = render.fill(open(os.path.join(ROOT, "app.html"), encoding="utf-8").read(),
+                             self._data(items), fresh_state(), area="FiFi4", today=self.TODAY)
+        self.assertIn('class="chip on" data-area="FiFi4"', linked)
+        self.assertIn(">Show all</a>", linked)
+
+    def test_note_shows_first_step_and_opens_to_every_step(self):
+        note = ("From Reminders: ENA 1. Confirm the one-month notice mechanic. "
+                "2. Ring-fence the invoices. 3. Serve notice on petition receipt.")
+        html = render.note_html(note)
+        summary = html.split("</summary>", 1)[0]
+        self.assertIn("1. Confirm the one-month notice mechanic.", summary)
+        self.assertNotIn("Ring-fence", summary)
+        self.assertNotIn("From Reminders", html)
+        self.assertIn("<p>2. Ring-fence the invoices.</p>", html)
+        self.assertIn("<p>3. Serve notice on petition receipt.</p>", html)
+        self.assertIn('<div class="note"><span class="noteline">Short note</span></div>', render.note_html("Short note"))
+        self.assertEqual(render.note_html(""), "")
+
