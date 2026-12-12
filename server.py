@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Cockpit web server. Standard library only. Binds to $PORT.
 
-Auth: HTTP Basic on every path except /healthz. Fails closed when neither
+Auth: an on-page sign-in at /login sets a signed session cookie. HTTP Basic
+still works for scripts that send it. Every path except /healthz, /login and
+the home-screen icons needs one of the two. Fails closed when neither
 BASIC_AUTH_PASS nor BASIC_AUTH_PASS_SHA256 is set. When the hash is set,
 it is the password check (SHA-256 hex of the UTF-8 password) and
 BASIC_AUTH_PASS is optional. POST /api/ingest uses Authorization: Bearer
@@ -26,14 +28,16 @@ import events
 import fxrates
 import nudge
 import render
+import session
 import voice
 import watches
 import weather as weather_mod
 from actions import AREAS, FILTER_AREAS, apply, brief_log, check_id
 from shape import prepare_payload
 from auth import basic_ok, bearer_ok, origin_allowed
+from html import escape
 from icons import MANIFEST, icon_png
-from store import Config, StateError, data_dir_writable, load_data, load_state, save_data, save_state
+from store import Config, StateError, data_dir_writable, last_ingest, load_data, load_state, record_ingest, save_data, save_state
 from validate import validate_data
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -51,14 +55,44 @@ def now_iso():
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Cockpit sign-in</title>
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>body{margin:0;background:#07090d;color:#e8eef6;font:18px/1.45 -apple-system,system-ui,sans-serif}
+main{max-width:26rem;margin:12vh auto;padding:24px}label{display:block;margin:14px 0 4px}
+input{width:100%;box-sizing:border-box;padding:12px;font:inherit;border-radius:8px;border:1px solid #2a3442;background:#0e131a;color:inherit}
+button{margin-top:20px;width:100%;padding:12px;font:inherit;font-weight:600;border:0;border-radius:8px;background:#5fe0ff;color:#07090d}
+p.err{color:#ff8a8a}</style></head>
+<body><main><h1>Cockpit</h1>__MESSAGE__
+<form method="post" action="/login" autocomplete="on">
+<input type="hidden" name="next" value="__NEXT__">
+<label for="username">User name</label>
+<input id="username" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required value="__USER__">
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required>
+<button type="submit">Sign in</button></form></main></body></html>"""
+
+
+def safe_next(value):
+    """Only same-site paths. Anything else goes to the board."""
+    if not isinstance(value, str) or not value.startswith("/") or value.startswith("//") or "\\" in value:
+        return "/"
+    if any(ch in value for ch in "\r\n"):
+        return "/"
+    return value
+
+
 def make_handler(config):
     import threading
 
     lock = threading.Lock()
+    throttle = session.Throttle()
 
     class Handler(BaseHTTPRequestHandler):
         cfg = config
         state_lock = lock
+        login_throttle = throttle
         protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt, *args):
@@ -113,17 +147,83 @@ def make_handler(config):
                 extra = [("WWW-Authenticate", 'Bearer realm="Cockpit"')]
                 body = "Authentication required"
             else:
-                extra = [("WWW-Authenticate", 'Basic realm="Cockpit", charset="UTF-8"')]
-                body = "Authentication required"
+                # No Basic challenge, so a browser never shows its pop-up box.
+                extra = []
+                body = "Authentication required. Sign in at /login."
             self._send(401, body, "text/plain; charset=utf-8", extra)
 
+        def _session_ok(self):
+            token = session.from_cookie_header(self.headers.get("Cookie"))
+            return bool(token) and session.valid(self.cfg, token)
+
         def _basic_ok(self):
+            """True for a valid session cookie or a valid Basic header."""
+            if self._session_ok():
+                return True
             return basic_ok(
                 self.headers.get("Authorization"),
                 self.cfg.user,
                 self.cfg.password,
                 self.cfg.password_sha256,
             )
+
+        def _secure(self):
+            proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+            return proto == "https"
+
+        def _client(self):
+            # Render appends the real client address last. Earlier entries can be forged.
+            forwarded = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
+            return forwarded or (self.client_address[0] if self.client_address else "")
+
+        def _redirect(self, location, extra=None):
+            headers = [("Location", location)] + list(extra or ())
+            self._send(303, "", "text/plain; charset=utf-8", headers)
+
+        def _login_page(self, code=200, message="", next_path="/", user=""):
+            note = f'<p class="err" role="alert">{escape(message)}</p>' if message else ""
+            page = (
+                LOGIN_PAGE.replace("__MESSAGE__", note)
+                .replace("__NEXT__", escape(safe_next(next_path), quote=True))
+                .replace("__USER__", escape(user, quote=True))
+            )
+            self._send(code, page)
+
+        def _login_get(self):
+            next_path = safe_next((parse_qs(urlsplit(self.path).query).get("next") or ["/"])[0])
+            if self._basic_ok():
+                self._redirect(next_path)
+                return
+            self._login_page(next_path=next_path)
+
+        def _login_post(self):
+            if not self._same_origin():
+                return
+            body, error = self._read(FORM_LIMIT)
+            if error:
+                self._send(413 if error == "too large" else 400, "Could not read the form.", "text/plain; charset=utf-8")
+                return
+            fields = {key: values[0] for key, values in parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True).items()}
+            user = fields.get("username", "")
+            password = fields.get("password", "")
+            next_path = safe_next(fields.get("next", "/"))
+            client = self._client()
+            if self.login_throttle.blocked(client):
+                print("sign-in blocked: too many failed tries", flush=True)
+                self._login_page(429, "Too many tries. Wait 15 minutes and try again.", next_path, user)
+                return
+            import base64
+
+            header = "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+            if not basic_ok(header, self.cfg.user, self.cfg.password, self.cfg.password_sha256):
+                self.login_throttle.fail(client)
+                print("sign-in failed", flush=True)
+                self._login_page(401, "That user name and password did not match.", next_path, user)
+                return
+            self.login_throttle.clear(client)
+            token = session.issue(self.cfg)
+            print("sign-in ok", flush=True)
+            self._redirect(next_path, [("Set-Cookie", session.set_cookie(token, self._secure()))])
 
         def _basic(self):
             if self._basic_ok():
@@ -158,13 +258,9 @@ def make_handler(config):
 <style>body{margin:0;background:#07090d;color:#e8eef6;font:18px/1.45 -apple-system,system-ui,sans-serif}
 main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></head>
 <body><main><h1>Signed out</h1>
-<p>The cockpit is locked. Open it again and enter the password.</p>
-<p><a href="/">Open the cockpit</a></p></main></body></html>"""
-            self._send(
-                401,
-                page,
-                extra=[("WWW-Authenticate", 'Basic realm="Cockpit", charset="UTF-8"')],
-            )
+<p>The cockpit is locked on this device.</p>
+<p><a href="/login">Sign in again</a></p></main></body></html>"""
+            self._send(200, page, extra=[("Set-Cookie", session.clear_cookie(self._secure()))])
 
         def _rates(self, data):
             fallback = None
@@ -221,6 +317,7 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                     "custom": state.get("custom") or [],
                     "emails": state.get("emails") or {},
                     "updated_at": state.get("updated_at"),
+                    "last_ingest": last_ingest(self.cfg),
                     "server_time": now_iso(),
                 },
             )
@@ -293,6 +390,11 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
             except StateError as ex:
                 self._json(500, {"ok": False, "error": str(ex)})
                 return
+            try:
+                record = record_ingest(self.cfg, now_iso(), obj)
+                print(f"ingest ok at {record['at']} items={record['items']} generated_at={record['generated_at']}", flush=True)
+            except OSError:
+                print("ingest ok, but the ingest record could not be written", flush=True)
             restaurants = obj.get("restaurants") or {}
             self._json(
                 200,
@@ -854,6 +956,19 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
             if not write and path == "/logout":
                 self._logout()
                 return
+            if path == "/login":
+                if write:
+                    self._login_post()
+                else:
+                    self._login_get()
+                return
+            if not write and path in ICON_PATHS:
+                self._icon(path)
+                return
+            if not write and path in ("/", "/index.html") and not self._basic_ok():
+                if not self.headers.get("Authorization"):
+                    self._redirect("/login")
+                    return
             if write and path == "/api/ingest":
                 self._ingest()
                 return
@@ -937,7 +1052,25 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
             else:
                 self._send(404, "Not found", "text/plain; charset=utf-8")
 
+        def _icon(self, path):
+            if path == "/apple-touch-icon.png":
+                self._send(200, icon_png(180), "image/png")
+            elif path == "/icon-192.png":
+                self._send(200, icon_png(192), "image/png")
+            elif path == "/icon-512.png":
+                self._send(200, icon_png(512), "image/png")
+            else:
+                self._send(200, icon_png(32), "image/png")
+
     return Handler
+
+
+ICON_PATHS = (
+    "/apple-touch-icon.png",
+    "/icon-192.png",
+    "/icon-512.png",
+    "/favicon.ico",
+)
 
 
 class Server(ThreadingHTTPServer):
@@ -955,6 +1088,11 @@ def main():
         print(f"data dir not ready: {ex}", flush=True)
     httpd = Server((host, port), make_handler(config))
     print(f"listening on {host}:{port}", flush=True)
+    record = last_ingest(config)
+    if record:
+        print(f"last data push at {record['at']} generated_at={record.get('generated_at')}", flush=True)
+    else:
+        print("no data push on record yet", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

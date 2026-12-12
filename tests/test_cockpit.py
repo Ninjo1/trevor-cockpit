@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
 
@@ -139,24 +140,97 @@ class AuthTests(HttpCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"ok": True})
 
-    def test_pages_require_basic_auth(self):
-        status, headers, body = self.request("/", auth=False)
-        self.assertEqual(status, 401)
-        self.assertIn("Basic", headers.get("www-authenticate", ""))
+    def test_pages_require_sign_in_without_a_popup(self):
+        status, headers, body = self.request("/", auth=False, follow=False)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers.get("location"), "/login")
+        self.assertNotIn("www-authenticate", headers)
         self.assertNotIn(b"North Pier", body)
-        self.assertNotIn(b"Sample:", body)
-        status, _headers, body = self.request("/", auth=basic("trevor", "wrong"))
+        status, headers, body = self.request("/", auth=basic("trevor", "wrong"))
         self.assertEqual(status, 401)
+        self.assertNotIn("www-authenticate", headers)
         self.assertNotIn(b"North Pier", body)
         status, _headers, body = self.request("/")
         self.assertEqual(status, 200)
         self.assertIn(b"North Pier Cafe", body)
-
-    def test_logout_challenges_again(self):
-        status, headers, body = self.request("/logout")
+        status, headers, _body = self.request("/api/data", auth=False)
         self.assertEqual(status, 401)
+        self.assertNotIn("www-authenticate", headers)
+
+    def login(self, user="trevor", password=None, next_path="/", headers=None):
+        form = urllib.parse.urlencode({"username": user, "password": self.password if password is None else password, "next": next_path}).encode()
+        return self.request("/login", method="POST", data=form, auth=False, follow=False, headers=headers or {"Content-Type": "application/x-www-form-urlencoded"})
+
+    def test_login_page_sets_a_session_that_opens_the_board(self):
+        status, headers, body = self.request("/login", auth=False)
+        self.assertEqual(status, 200)
+        self.assertIn(b'type="password"', body)
+        self.assertNotIn(b"North Pier", body)
+        status, headers, _body = self.login()
+        self.assertEqual(status, 303)
+        self.assertEqual(headers.get("location"), "/")
+        cookie = headers.get("set-cookie", "")
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Lax", cookie)
+        jar = cookie.split(";", 1)[0]
+        status, _headers, body = self.request("/", auth=False, headers={"Cookie": jar})
+        self.assertEqual(status, 200)
+        self.assertIn(b"North Pier Cafe", body)
+        status, _headers, body = self.request("/api/state", auth=False, headers={"Cookie": jar})
+        self.assertEqual(status, 200)
+        status, _headers, body = self.request("/", auth=False, headers={"Cookie": jar[:-3] + "abc"}, follow=False)
+        self.assertEqual(status, 303)
+
+    def test_login_rejects_bad_password_and_offsite_next(self):
+        status, headers, body = self.login(password="wrong")
+        self.assertEqual(status, 401)
+        self.assertNotIn("set-cookie", headers)
+        self.assertIn(b"did not match", body)
+        status, _headers, _body = self.login(user="other")
+        self.assertEqual(status, 401)
+        status, headers, _body = self.login(next_path="//evil.example/x")
+        self.assertEqual(status, 303)
+        self.assertEqual(headers.get("location"), "/")
+        status, headers, _body = self.login(headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": "https://evil.example", "Host": "127.0.0.1"})
+        self.assertEqual(status, 403)
+
+    def test_login_throttles_repeated_failures(self):
+        for _ in range(8):
+            self.login(password="wrong")
+        status, _headers, body = self.login()
+        self.assertEqual(status, 429)
+        self.assertIn(b"Too many tries", body)
+
+    def test_icons_are_open_and_manifest_is_not(self):
+        status, _headers, _body = self.request("/apple-touch-icon.png", auth=False)
+        self.assertEqual(status, 200)
+        status, _headers, _body = self.request("/manifest.webmanifest", auth=False)
+        self.assertEqual(status, 401)
+
+    def test_password_change_signs_devices_out(self):
+        _status, headers, _body = self.login()
+        jar = headers.get("set-cookie", "").split(";", 1)[0]
+        self.cfg.password = "changed-pass"
+        status, _headers, _body = self.request("/", auth=False, headers={"Cookie": jar}, follow=False)
+        self.assertEqual(status, 303)
+
+    def test_logout_clears_the_session(self):
+        status, headers, body = self.request("/logout")
+        self.assertEqual(status, 200)
         self.assertIn(b"Signed out", body)
-        self.assertIn("Basic", headers.get("www-authenticate", ""))
+        self.assertIn("Max-Age=0", headers.get("set-cookie", ""))
+        self.assertNotIn("www-authenticate", headers)
+
+    def test_ingest_is_recorded_for_the_feed_check(self):
+        status, _headers, body = self.request("/api/state")
+        self.assertEqual(json.loads(body).get("last_ingest"), None)
+        payload = json.dumps(self.sample()).encode()
+        status, _headers, body = self.request("/api/ingest", method="POST", data=payload, auth=f"Bearer {self.token}", headers={"Content-Type": "application/json"})
+        self.assertEqual(status, 200, body)
+        status, _headers, body = self.request("/api/state")
+        record = json.loads(body)["last_ingest"]
+        self.assertEqual(record["generated_at"], self.sample()["generated_at"])
+        self.assertTrue(record["at"].endswith("Z"))
 
     def test_sha256_password_check_is_constant_time_and_hash_wins(self):
         digest = hashlib.sha256("hash-secret".encode("utf-8")).hexdigest()

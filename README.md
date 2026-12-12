@@ -13,7 +13,7 @@ The page is a small Python 3 program from the standard library. Render serves it
 3. Select this repository. Render reads `render.yaml`.
 4. When asked, set **INGEST_TOKEN** and **BASIC_AUTH_PASS_SHA256**. Leave them out of git. `BASIC_AUTH_USER` is already `trevor`. `DATA_DIR` is already `/var/data`. `BASIC_AUTH_PASS` can stay empty.
 5. Apply the Blueprint. The service is named `trevor-cockpit`, on the starter plan, with a 1 GB disk mounted at `/var/data`. The health check is `/healthz`.
-6. Open the service URL and sign in as `trevor` with the password whose hash you set.
+6. Open the service URL. It sends you to `/login`. Sign in as `trevor` with the password whose hash you set.
 
 The process listens on `$PORT`. If neither `BASIC_AUTH_PASS` nor `BASIC_AUTH_PASS_SHA256` is set, every route including `/healthz` returns 503 and the deploy stays unhealthy. If `INGEST_TOKEN` is missing, `POST /api/ingest` returns 503.
 
@@ -23,7 +23,11 @@ The process listens on `$PORT`. If neither `BASIC_AUTH_PASS` nor `BASIC_AUTH_PAS
 printf '%s' 'the password' | sha256sum | cut -d' ' -f1
 ```
 
-Sign out with `/logout`. The browser asks for the password again.
+Sign-in is a page at `/login`, not the browser's pop-up box. A good sign-in sets a signed `cockpit_session` cookie (HttpOnly, Secure on Render, SameSite=Lax) that lasts 30 days. The cookie key is a random secret kept in `$DATA_DIR/.session_secret` plus the configured password, so changing the password or deleting that file signs every device out. Eight failed tries from one address in 15 minutes pause sign-in for that address. Scripts can still send HTTP Basic, for example `curl -u trevor:...`, and the server never asks for it, so no browser shows a pop-up.
+
+Sign out with `/logout`. That clears the cookie on this device.
+
+Each good `POST /api/ingest` writes `$DATA_DIR/last_ingest.json` and prints one line to the Render log with the push time, item count, and `generated_at`. At startup the server prints the last push it has on record. `GET /api/state` includes it as `last_ingest`.
 
 To put the board on the iPhone home screen, open it in Safari, then Share, then Add to Home Screen. The page includes a web app manifest and an apple touch icon. iOS sometimes asks for the password again before it can fetch the icon, because the icon is behind the same login as the rest of the board.
 
