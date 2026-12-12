@@ -256,3 +256,41 @@ def data_dir_writable(cfg):
     except OSError:
         return False
     return os.path.isdir(cfg.data_dir) and os.access(cfg.data_dir, os.W_OK)
+
+
+def last_ingest_path(cfg):
+    return os.path.join(cfg.data_dir, "last_ingest.json")
+
+
+def record_ingest(cfg, at, obj):
+    """Note when a push arrived and what it said about itself. No item content."""
+    record = {
+        "at": at,
+        "generated_at": obj.get("generated_at") if isinstance(obj, dict) else None,
+        "items": len(obj.get("items") or []) if isinstance(obj, dict) else 0,
+    }
+    atomic_write(last_ingest_path(cfg), lambda handle: json.dump(record, handle))
+    return record
+
+
+def last_ingest(cfg):
+    """The last push record, or the data.json file time for pushes made before records existed."""
+    try:
+        with open(last_ingest_path(cfg), encoding="utf-8") as handle:
+            record = json.load(handle)
+        if isinstance(record, dict) and record.get("at"):
+            return record
+    except (OSError, ValueError):
+        pass
+    try:
+        stamp = os.path.getmtime(data_path(cfg))
+    except OSError:
+        return None
+    at = dt.datetime.fromtimestamp(stamp, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    generated = None
+    try:
+        with open(data_path(cfg), encoding="utf-8") as handle:
+            generated = (json.load(handle) or {}).get("generated_at")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"at": at, "generated_at": generated, "items": None, "from": "data.json file time"}
