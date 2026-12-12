@@ -303,7 +303,11 @@ html.light .b.soon { background: #ffe7ad; color: #3d2c00; }
 }
 .note > summary::-webkit-details-marker { display: none; }
 .noteline { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.note[open] .noteline { white-space: normal; }
+.note[open] .noteline { display: none; }
+.notebody p { margin: 2px 0 0; color: var(--m); font-size: 14px; font-weight: 550; }
+details.keep.quad { margin-top: 8px; }
+details.keep.quad > summary small { color: var(--m); font-weight: 600; }
+.quad-hidden { color: var(--m); font-size: 14px; margin: 6px 0 0; }
 .rowlinks {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 0;
   margin-top: 2px; font-size: 14px; line-height: 1.35;
@@ -498,7 +502,7 @@ footer { margin-top: 28px; font-size: 14px; }
   const undo = byId("undo");
   const params = new URLSearchParams(location.search);
   let area = params.get("area") || "All";
-  try { area = params.get("area") || localStorage.getItem("cockpit-area") || "All"; } catch (err) {}
+  try { localStorage.removeItem("cockpit-area"); } catch (err) {}
   let lastUndo = null;
 
   function setSave(kind, text) {
@@ -531,7 +535,6 @@ footer { margin-top: 28px; font-size: 14px; }
   async function applyArea(next, fallbackHref, chosen) {
     area = next;
     paintChips();
-    try { localStorage.setItem("cockpit-area", next); } catch (err) {}
     if (chosen) recordEvent({ type: "filter", area: next });
     try {
       await refresh();
