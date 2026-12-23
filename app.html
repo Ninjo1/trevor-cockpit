@@ -52,6 +52,7 @@ html.light {
   color-scheme: light;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   margin: 0;
@@ -537,7 +538,7 @@ footer { margin-top: 28px; font-size: 14px; }
 
   async function refresh() {
     const active = document.activeElement;
-    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT")) return;
+    if (active && (active.tagName === "TEXTAREA" || active.tagName === "SELECT" || (active.tagName === "INPUT" && active.type !== "checkbox" && active.type !== "hidden"))) return;
     const keep = [...app.querySelectorAll("details.keep")].map((node) => node.open);
     const res = await fetch("api/fragment?area=" + encodeURIComponent(area === "All" ? "" : area), {
       cache: "no-store",
@@ -666,7 +667,7 @@ footer { margin-top: 28px; font-size: 14px; }
     const form = ev.target;
     if (!(form instanceof HTMLFormElement)) return;
     ev.preventDefault();
-    const data = new FormData(form);
+    const data = new FormData(form, ev.submitter);
     const op = (form.getAttribute("action") || "").replace(/^form\//, "");
     let body;
     if (op === "todo/add" || op === "todo/edit") {
@@ -703,7 +704,8 @@ footer { margin-top: 28px; font-size: 14px; }
         intent: data.get("intent"),
         scope: data.get("scope") || "board",
         target: data.get("target") || "local",
-        approval: data.get("approval") === "1"
+        approval: data.get("approval") === "1",
+        store_version: Number(data.get("store_version") || 0)
       };
     } else if (op === "commands/run") {
       body = {

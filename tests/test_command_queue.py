@@ -11,6 +11,8 @@ import unittest
 import urllib.error
 import urllib.request
 
+os.environ["COCKPIT_SYNTHETIC_EXECUTOR"] = "1"
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
 import sys
@@ -71,9 +73,10 @@ class CommandQueueTests(unittest.TestCase):
         status, body = self.request("/api/commands/bridge")
         self.assertEqual(status, 200, body)
         self.assertFalse(body["ed_connected"])
+        self.assertTrue(body["synthetic_enabled"])
         self.assertEqual(body["executor"], "synthetic-local")
         self.assertIn("not Ed", body["label"])
-        self.assertIn("No authenticated Ed", body["blocker"])
+        self.assertIn("verified identity", body["blocker"])
 
     def test_owner_queue_deny_idempotent_pickup_review(self):
         status, _body = self.request("/api/commands", method="POST", data=b"{}", auth=None)
@@ -96,6 +99,8 @@ class CommandQueueTests(unittest.TestCase):
         }
         status, body = self.request("/api/commands", method="POST", data=json.dumps(imported).encode())
         self.assertEqual(status, 400, body)
+        status, listed = self.request("/api/commands")
+        self.assertEqual(status, 200, listed)
         payload = {
             "intent": "read_board",
             "scope": "board",
@@ -103,29 +108,48 @@ class CommandQueueTests(unittest.TestCase):
             "approval": True,
             "idempotency_key": "syn-1",
             "request_id": "C-synthetic01",
+            "store_version": listed["store_version"],
         }
+        status, missing = self.request("/api/commands", method="POST", data=json.dumps({
+            "intent": "read_board", "scope": "board", "target": "local", "approval": True,
+        }).encode())
+        self.assertEqual(status, 400, missing)
         status, body = self.request("/api/commands", method="POST", data=json.dumps(payload).encode())
         self.assertEqual(status, 200, body)
         item = body["item"]
         self.assertEqual(item["status"], "queued")
         self.assertEqual(item["actor"], "trevor")
         self.assertTrue(item["approval"])
+        status, listed = self.request("/api/commands")
+        payload["store_version"] = listed["store_version"]
         status, again = self.request("/api/commands", method="POST", data=json.dumps(payload).encode())
         self.assertEqual(status, 200, again)
         self.assertTrue(again["replay"])
         self.assertEqual(again["item"]["request_id"], item["request_id"])
+        changed = dict(payload)
+        changed["intent"] = "draft_local"
+        status, conflict_payload = self.request("/api/commands", method="POST", data=json.dumps(changed).encode())
+        self.assertEqual(status, 409, conflict_payload)
         status, conflict = self.request(
             "/api/commands/run",
             method="POST",
             data=json.dumps({"request_id": item["request_id"], "version": 99}).encode(),
         )
         self.assertEqual(status, 409, conflict)
-        status, ran = self.request("/api/commands/pickup", method="POST", data=b"{}", auth="bearer")
+        status, denied_bearer = self.request("/api/commands", auth="bearer")
+        self.assertEqual(status, 401, denied_bearer)
+        status, denied_pick = self.request("/api/commands/pickup", method="POST", data=b"{}", auth="bearer")
+        self.assertEqual(status, 403, denied_pick)
+        status, ran = self.request(
+            "/api/commands/run",
+            method="POST",
+            data=json.dumps({"request_id": item["request_id"], "version": item["version"]}).encode(),
+        )
         self.assertEqual(status, 200, ran)
-        reported = ran["item"]
+        reported = ran["result"]
         self.assertEqual(reported["status"], "reported")
         self.assertEqual(reported["execution_owner"], "synthetic-local")
-        self.assertEqual(reported["evidence"]["label"], "Synthetic local executor, not Ed")
+        self.assertIn("not Ed", reported["evidence"]["label"])
         self.assertFalse(reported["evidence"]["sent"])
         status, reviewed = self.request(
             "/api/commands/review",
@@ -141,12 +165,14 @@ class CommandQueueTests(unittest.TestCase):
         self.assertEqual(reviewed["result"]["reviewer"], "trevor")
 
     def test_restart_keeps_queue_and_audit(self):
+        status, listed = self.request("/api/commands")
         payload = {
             "intent": "draft_local",
             "scope": "board",
             "target": "local",
             "approval": True,
             "idempotency_key": "syn-draft",
+            "store_version": listed["store_version"],
         }
         status, body = self.request("/api/commands", method="POST", data=json.dumps(payload).encode())
         self.assertEqual(status, 200, body)
@@ -171,8 +197,9 @@ class CommandQueueTests(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=5) as res:
             page = res.read().decode("utf-8", "replace")
         self.assertIn('id="commands"', page)
+        self.assertIn("Ask Ed", page)
         self.assertIn("Queue command", page)
-        self.assertIn("Synthetic local executor, not Ed", page)
+        self.assertIn("Done and Notion refresh do not change Ask Ed status", page)
         self.assertIn("Approve this local demonstration", page)
         visible = page.split("<script", 1)[0]
         visible = visible.split("</style>", 1)[-1]

@@ -297,6 +297,7 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                     last_ingest=last_ingest(self.cfg),
                     commands=queued["items"],
                     bridge=queued["bridge"],
+                    store_version=queued["store_version"],
                 )
             except StateError as ex:
                 self._send(500, f"Could not read ticks: {ex}", "text/plain; charset=utf-8")
@@ -356,7 +357,7 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                 queued = commands.list_commands(self.cfg)
                 main, counts, jarvis = render.render_main(
                     data, state, self._area(), weather=forecasts, rates=rates, last_ingest=last_ingest(self.cfg),
-                    commands=queued["items"], bridge=queued["bridge"],
+                    commands=queued["items"], bridge=queued["bridge"], store_version=queued["store_version"],
                 )
             except StateError as ex:
                 self._json(500, {"ok": False, "error": str(ex)})
@@ -507,6 +508,8 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
             try:
                 with self.state_lock:
                     data = load_data(self.cfg)
+                    if not commands.synthetic_enabled():
+                        raise commands.CommandError("synthetic executor is disabled", 503)
                     item = commands.run_synthetic(
                         self.cfg,
                         payload.get("request_id"),
@@ -550,8 +553,14 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                 return
             self._json(200, {"ok": True, "result": result})
 
+        def _command_owner_auth(self):
+            if self._basic_ok():
+                return True
+            self._unauthorized("Basic")
+            return False
+
         def _command_list(self):
-            if not self._sync_auth():
+            if not self._command_owner_auth():
                 return
             try:
                 body = commands.list_commands(self.cfg)
@@ -561,31 +570,12 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
             self._json(200, {"ok": True, **body})
 
         def _command_bridge(self):
-            if not self._sync_auth():
+            if not self._command_owner_auth():
                 return
-            self._json(200, {"ok": True, **commands.BRIDGE})
+            self._json(200, {"ok": True, **commands.bridge_state()})
 
         def _command_pickup(self):
-            if not bearer_ok(self.headers.get("Authorization"), self.cfg.ingest_token):
-                self._unauthorized("Bearer")
-                return
-            try:
-                with self.state_lock:
-                    nxt = commands.next_queued(self.cfg)
-                    if nxt is None:
-                        self._json(200, {"ok": True, "item": None, "bridge": commands.BRIDGE})
-                        return
-                    data = load_data(self.cfg)
-                    item = commands.run_synthetic(
-                        self.cfg, nxt["request_id"], commands.SYNTHETIC_OWNER, nxt["version"], data
-                    )
-            except commands.CommandError as ex:
-                self._json(ex.status, {"ok": False, "error": str(ex)})
-                return
-            except OSError:
-                self._json(500, {"ok": False, "error": "could not store the command"})
-                return
-            self._json(200, {"ok": True, "item": item, "bridge": commands.BRIDGE})
+            self._json(403, {"ok": False, "error": "ingest bearer cannot read or claim Ask Ed commands"})
 
         def _nudge_apply(self, payload):
             """Queue a draft nudge. This process does not send mail."""
@@ -1029,6 +1019,7 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                         "scope": fields.get("scope") or "board",
                         "target": fields.get("target") or "local",
                         "approval": fields.get("approval") == "1",
+                        "store_version": fields.get("store_version"),
                     }
                 elif op == "commands/run":
                     payload = {

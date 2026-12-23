@@ -7,3 +7,9 @@ var/
 state.json
 data.json.prev
 backups/
+commands.json
+command_audit.jsonl
+command_pending.json
+commands.lock
+commands.frozen
+cockpit-staging-source.tar.gz

@@ -357,7 +357,7 @@ def merged(data, state):
                 "important": item.get("important") if item.get("important") is not None else overlay.get("important"),
                 "owner": overlay.get("owner") or item.get("owner") or "",
                 "source": item.get("source") if source_key(item) else None,
-                "business": business_key(item.get("business")),
+                "business": business_key(item.get("business") or item.get("area")),
             }
         )
     for custom in state.get("custom") or []:
@@ -679,7 +679,7 @@ def item_html(item, today, area_query):
     email = item.get("kind") in ("email", "draft")
     op = "email/handled" if email else "todo/toggle"
     field = "handled" if email else "done"
-    biz = item.get("business") or "personal"
+    biz = item.get("business") or business_key(item.get("area"))
     biz_label = BUSINESS_LABELS.get(biz, "Personal")
     meta = ""
     if not same_label(item["area"], biz_label):
@@ -1646,20 +1646,26 @@ def money_owed_html(data, today, now=None):
     return head + "".join(groups) + "</section>"
 
 
-def commands_html(commands=None, bridge=None):
-    """Owner command queue. Synthetic executor only. Not Ed."""
+def commands_html(commands=None, bridge=None, store_version=1):
+    """Owner Ask Ed queue. Done and Notion refresh do not change these rows."""
     bridge = bridge or {}
     rows = commands if isinstance(commands, list) else []
     blocker = bridge.get("blocker") or "No authenticated Ed bridge is configured."
-    label = bridge.get("label") or "Synthetic local executor, not Ed"
+    label = bridge.get("label") or "Ask Ed queue. No verified Ed identity is connected."
+    synthetic = bridge.get("synthetic_enabled") is True
     form = (
         '<form class="cmd" method="post" action="form/commands" autocomplete="off">'
+        f'{_hidden("store_version", str(store_version))}'
         '<label>Intent<select name="intent" aria-label="Command intent">'
         '<option value="read_board">Read board</option>'
         '<option value="draft_local">Draft local</option>'
         "</select></label>"
-        '<label>Scope<input name="scope" value="board" aria-label="Command scope"></label>'
-        '<label>Target<input name="target" value="local" aria-label="Command target"></label>'
+        '<label>Scope<select name="scope" aria-label="Command scope">'
+        '<option value="board">board</option><option value="local">local</option>'
+        "</select></label>"
+        '<label>Target<select name="target" aria-label="Command target">'
+        '<option value="local">local</option>'
+        "</select></label>"
         '<label class="ck"><input type="checkbox" name="approval" value="1"> Approve this local demonstration</label>'
         '<button class="btn" type="submit">Queue command</button></form>'
     )
@@ -1675,12 +1681,14 @@ def commands_html(commands=None, bridge=None):
             rid = row.get("request_id") or ""
             version = row.get("version") or 1
             actions = ""
-            if status == "queued":
+            if status == "queued" and synthetic:
                 actions += (
                     f'<form method="post" action="form/commands/run">{_hidden("request_id", rid)}'
                     f'{_hidden("version", str(version))}'
                     f'<button class="btn" type="submit">Run synthetic pickup</button></form>'
                 )
+            elif status == "queued":
+                actions += '<span class="when">Synthetic executor disabled. Waiting for a verified Ed claim path.</span>'
             if status == "reported":
                 actions += (
                     f'<form method="post" action="form/commands/review">{_hidden("request_id", rid)}'
@@ -1712,8 +1720,9 @@ def commands_html(commands=None, bridge=None):
             )
         body += "</ul>"
     return (
-        '<section id="commands"><h2>Command queue</h2>'
-        f'<p class="meta">{e(label)}. {e(blocker)}</p>'
+        '<section id="commands"><h2>Ask Ed</h2>'
+        f'<p class="meta">{e(label)} {e(blocker)}</p>'
+        '<p class="meta">Done and Notion refresh do not change Ask Ed status.</p>'
         f"{form}{body}</section>"
     )
 
@@ -2396,7 +2405,7 @@ def waiting_html(data, state, today, area):
     )
 
 
-def render_main(data, state, area="All", today=None, zone=None, zone_label=None, weather=None, now=None, rates=None, env=None, last_ingest=None, commands=None, bridge=None):
+def render_main(data, state, area="All", today=None, zone=None, zone_label=None, weather=None, now=None, rates=None, env=None, last_ingest=None, commands=None, bridge=None, store_version=1):
     if zone is None:
         located = zone_from_location(data)
         if located:
@@ -2430,7 +2439,7 @@ def render_main(data, state, area="All", today=None, zone=None, zone_label=None,
     blocks, delete_count = eisenhower_blocks(active_tasks, today, area, group)
     jarvis = jarvis_html(data, active_tasks, today)
     html_out = source_health_html(data, last_ingest, clock)
-    html_out += commands_html(commands, bridge)
+    html_out += commands_html(commands, bridge, store_version)
     html_out += decisions_html(data, state, clock)
     html_out += f'<div class="home-top">{blocks["do_now"]}{waiting_html(data, state, today, area)}</div>'
     html_out += (
@@ -2560,7 +2569,7 @@ def json_for_script(rates):
     return json.dumps(payload).replace("<", "\\u003c")
 
 
-def fill(template, data, state, area="All", today=None, env=None, weather=None, now=None, rates=None, last_ingest=None, commands=None, bridge=None):
+def fill(template, data, state, area="All", today=None, env=None, weather=None, now=None, rates=None, last_ingest=None, commands=None, bridge=None, store_version=1):
     located = zone_from_location(data)
     if located:
         zone, zone_label = located
@@ -2571,7 +2580,7 @@ def fill(template, data, state, area="All", today=None, env=None, weather=None, 
     if getattr(moment, "tzinfo", None) is None:
         moment = moment.replace(tzinfo=dt.timezone.utc)
     main, counts, jarvis = render_main(
-        data, state, area, today=today, zone=zone, zone_label=zone_label, weather=weather, now=moment, rates=rates, env=env, last_ingest=last_ingest, commands=commands, bridge=bridge
+        data, state, area, today=today, zone=zone, zone_label=zone_label, weather=weather, now=moment, rates=rates, env=env, last_ingest=last_ingest, commands=commands, bridge=bridge, store_version=store_version
     )
     clock_day = today or moment.astimezone(zone).date()
     generated = utc((data or {}).get("generated_at")) if isinstance(data, dict) else None
