@@ -1,0 +1,49 @@
+{
+  "generated_at": "2026-12-22T18:00:00Z",
+  "schema": 3,
+  "location": {"label": "Sample City", "tz": "Europe/Amsterdam"},
+  "restaurants": {"city": "Sample Harbor", "as_of": "2026-12-22", "eat": [], "delivery": []},
+  "items": [
+    {
+      "id": "SYN-DUE-1",
+      "title": "Synthetic task due on the Pacific date",
+      "area": "Personal",
+      "kind": "task",
+      "section": "now",
+      "due": "2026-12-23",
+      "done": false,
+      "links": []
+    },
+    {
+      "id": "SYN-DUE-ISO",
+      "title": "Synthetic task with an ISO due stamp",
+      "area": "Personal",
+      "kind": "task",
+      "section": "open",
+      "due": "2026-12-23T07:30:00Z",
+      "done": false,
+      "important": true,
+      "links": []
+    }
+  ],
+  "waiting_on": [
+    {
+      "id": "SYN-WAIT-1",
+      "who": "Sample Contact",
+      "what": "Synthetic reply on the demo note",
+      "since": "2026-12-22",
+      "days_waiting": 54,
+      "channel": "email",
+      "url": "https://example.com/mail/synthetic-wait",
+      "area": "Personal"
+    }
+  ],
+  "calendar": [],
+  "money_owed": [],
+  "source_health": [
+    {"id": "todoist", "label": "Todoist", "status": "fresh", "checked_at": "2026-12-23T16:00:00Z"},
+    {"id": "email", "label": "Email", "status": "stale", "checked_at": "2026-12-21T16:00:00Z"},
+    {"id": "calendar", "label": "Calendar", "status": "missing"}
+  ],
+  "notes": ["Synthetic fixture. Not a real board."]
+}

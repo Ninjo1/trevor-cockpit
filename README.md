@@ -43,7 +43,7 @@ To put the board on the iPhone home screen, open it in Safari, then Share, then 
 | `DATA_DIR` | Blueprint, value `/var/data` | Disk directory for `state.json`, `data.json`, and backups |
 | `HOME_TZ` | Render dashboard | Current location, the Here clock, not Vancouver. Vancouver is always the Home clock. These names stay as they are. Robbins questions reset at midnight in this zone, or in today's payload `location.tz` when that place includes a time zone. If neither is set, that reset uses America/Vancouver (White Rock BC). Example: `America/Vancouver` |
 | `HOME_LABEL` | Render dashboard, optional | City name for the current location. If empty, the city is taken from the zone (`Asia/Bangkok` becomes Bangkok). This is not the Vancouver home label |
-| `DISPLAY_TZ` | Render dashboard | Zone for calendar times, which day an event falls on, due badges, and the refreshed line. If empty, `HOME_TZ` is used, then `America/Vancouver` |
+| `DISPLAY_TZ` | Render dashboard | Zone for calendar times, which day an event falls on, and the refreshed line. Due badges, waiting age, and overdue counts use America/Vancouver. If empty, `HOME_TZ` is used, then `America/Vancouver` |
 
 One of `BASIC_AUTH_PASS_SHA256` or `BASIC_AUTH_PASS` must be set or the app refuses to serve.
 
@@ -165,7 +165,7 @@ Each item needs `id` and `title`. `id` matches `[A-Za-z0-9][A-Za-z0-9._:-]{0,80}
 | `area` | `Echandia`, `FiFi4`, `Personal`, and also `554 LLC` or `Aurora`. Older labels `Personal / Own cos` and `Household` display as Personal. The 554 LLC and Aurora chips appear only when a task, email, or money row uses that area |
 | `kind` | `task`, `email`, `draft`, `meeting`, `money` |
 | `section` | `now`, `open`, `waiting`, `watch`, `owed`, `money` |
-| `due` | `YYYY-MM-DD` or `""` |
+| `due` | `YYYY-MM-DD`, an ISO 8601 timestamp, or `""`. Date-only values are Pacific calendar dates. Timestamps convert to America/Vancouver before the due day is taken |
 | `priority` | `low` or null |
 | `done` | bool. A tick in `state.json` wins over this. To record Notion's checkbox, send `done_ids` / `undone_ids` (see Done sync). A later push does not reopen a ticked item just because this field is false |
 | `note`, `done_note` | strings. The note is one line until tapped, then it expands. This is a tap, not a hover |
@@ -184,6 +184,8 @@ Optional:
 | --- | --- |
 | `generated_at` | UTC timestamp string |
 | `schema` | integer, currently 3 |
+| `source_health` | `[{id, label, status, checked_at, verified}]`. Optional. Omitted means unknown |
+| `feeds` | `{money_owed: {status, checked_at, verified}}`. Optional. Needed to show a verified zero balance |
 | `fx` | number, or `{usdcad or rate, as_of, source}`. Also `fx_usdcad` as a number. Shown until the browser loads the Bank of Canada Valet FXUSDCAD series |
 | `money` | `[{id, who, direction, amount, currency, area, due, note, href}]`. `direction` is `owed_to_me` or `i_owe` |
 | `principles` | `{musk: {title, bottleneck, steps: [[name, text], ...]}, robbins: {title, rpm_result, rpm_purpose, rpm_plan, standards, pain, pleasure, morning, evening, values, kaizen}}`. The panel is collapsed |
@@ -202,19 +204,23 @@ The page does not show emoji or exclamation points. Those characters are strippe
 
 A scheduled job can post this shape. Omit a key to hide that card. `quadrant` may be `do_now`, `schedule`, `delegate`, or `delete`. If it is missing, an important item that is overdue or due within 48 hours lands in Do now, important later work in Schedule, someone else's urgent work in Delegate, and the rest in Delete or drop. Undated tasks stay collapsed inside their quadrant. Moving a task on the board stores `quadrant` in `state.json` and survives the next ingest.
 
-`waiting_on` is mail you sent or decisions other people owe you: `who`, `what`, `since` (`YYYY-MM-DD`), `channel` (`email`, `meeting`, or `slack`), `url`, and `id`. Rows older than 5 days are highlighted.
+`waiting_on` is mail you sent or decisions other people owe you: `who`, `what`, `since` (`YYYY-MM-DD` or an ISO 8601 timestamp), `channel` (`email`, `meeting`, or `slack`), `url`, and `id`. The board recomputes waiting age from `since` against the current Pacific date. A payload `days_waiting` value is ignored so the age and the sent date cannot disagree. Rows older than 5 days are highlighted.
 
 `restaurant_locations` is a list of `{name, from, until, currency, eat, delivery}`. Optional `tz` is an IANA zone. The page shows the range that contains today. `from` and `until` are inclusive. Prices in THB or JPY also show an approximate CAD figure from the live rate. If this list is absent, the flat `restaurants` object is used. The current-location clock uses a top-level `location` object when it includes `tz`. Otherwise a restaurant place for today that includes `tz` is used, then `HOME_TZ`, then White Rock BC.
 
 `location` is `{"label": "White Rock BC", "tz": "America/Vancouver"}`. `notion_brief_url` is an https link for the Today's brief button. Omit it to hide the button. Each item may set `business` to `echandia`, `fifi4`, `3dm`, `554`, or `personal` (missing means personal). Each item may set `source` to `{"kind": "todoist"|"clickup"|"notion"|"email"|"calendar", "id", "url"}`. A later item with the same source kind and id is dropped. `dupe_of` hides that item when the other id is in the same push. Done ticks stay keyed by item id.
 
-`money_owed` is money owed to Trevor: `[{id, who, business, ref, amount, currency, due, days_overdue, url}]`. Only `3dm` and `fifi4` are stored. Echandia, Trustara, TRD, and anything else are dropped and are not shown. The section lists those two businesses apart, with a currency subtotal inside each one. An empty list shows "Nothing outstanding".
+`money_owed` is money owed to Trevor: `[{id, who, business, ref, amount, currency, due, days_overdue, url}]`. Only `3dm` and `fifi4` are stored. Echandia, Trustara, TRD, and anything else are dropped and are not shown. The section lists those two businesses apart, with a currency subtotal inside each one. Overdue days are recomputed from `due` in Pacific time. A payload `days_overdue` value is ignored. An empty list shows "Nothing outstanding" only when `feeds.money_owed` (or a `source_health` row with id `money_owed`, or `money_owed_feed`) has `status: "fresh"`, `verified: true`, and a `checked_at` timestamp that is not stale. If that metadata is omitted, the panel says the feed is unverified. An empty list is not treated as a verified zero balance.
+
+`source_health` is an optional list of `{id, label, status, checked_at, verified}`. `status` is `fresh`, `stale`, `missing`, `error`, or `unknown`. The board shows these in a Source health section, separate from the location clocks. `generated_at` and the last ingest time appear there too. A push that omits `source_health` still loads. Those sources show as unknown.
+
+Due badges, overdue counts, waiting age, and Do now urgency use the America/Vancouver calendar day. Calendar meetings still use the current-location zone.
 
 Waiting rows can include a `links` entry `{kind: "draft", url}` (an Outlook draft web link). The board shows Draft ready and does not send mail. `POST /api/nudge` with `{id}` queues a draft request. `GET /api/nudge-queue` and `POST /api/nudge-queue` with `{acks: [ids]}` use the ingest bearer or Basic auth, same as `/api/done-sync`.
 
 `jarvis.on_fire` and `jarvis.decision` are the two lines at the top. `jarvis.numbers` or `numbers` supplies up to five figures. Each number may set `status` to `red`, `amber`, or `green`.
 
-`generated_at` is the "Data as of" time. It turns amber after 12 hours and red after 24.
+`generated_at` is the "Data as of" time. It turns amber after 12 hours and red after 24. That freshness line is separate from the world clocks.
 
 There is no `build_cockpit_payload` script in this repo. The job that builds `data.json` should follow this example:
 

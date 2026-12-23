@@ -641,6 +641,8 @@ class PageTests(unittest.TestCase):
         self.assertIn("Tomorrow, Sat Oct 31", bangkok)
         self.assertIn("12:00 AM", bangkok)
         self.assertNotIn("Pacific", bangkok)
+        self.assertIn('id="source-health"', bangkok)
+        self.assertIn("America/Vancouver", bangkok)
         self.assertNotIn("Zone check meeting", bangkok.split("Tomorrow, Sat Oct 31")[0])
         vancouver, _counts, _jarvis = render.render_main(
             data, fresh_state(), today=dt.date(2026, 10, 30),
@@ -2450,7 +2452,9 @@ class BoardFitTests(HttpCase):
         self.assertIn('data-business="fifi4"', owed)
         self.assertIn("3D Maritime USD 125.00", owed)
         self.assertIn("FiFi4 USD 40.00", owed)
-        self.assertEqual(owed.count("40d overdue"), 1)
+        expected_fifi = (dt.datetime.now(PT).date() - dt.date(2026, 9, 1)).days
+        self.assertEqual(owed.count(f"{expected_fifi}d overdue"), 1)
+        self.assertNotIn("40d overdue", owed)
         self.assertIn("Due Tue Sep 1", owed)
         self.assertNotIn("USD 165.00", owed)
         self.assertNotIn("Echandia client", owed)
@@ -2468,7 +2472,8 @@ class BoardFitTests(HttpCase):
         self.assertEqual(stored["money_owed"], [])
         status, _headers, page = self.request("/")
         text = page.decode()
-        self.assertIn("Nothing outstanding", text)
+        self.assertNotIn("Nothing outstanding", text)
+        self.assertIn("unverified", text.lower())
         self.assertNotIn("Should vanish", text)
         absent = render.money_owed_html(self._base(), dt.date(2026, 11, 30))
         self.assertEqual(absent, "")

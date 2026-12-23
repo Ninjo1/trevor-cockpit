@@ -26,8 +26,10 @@ import decisions
 import done_sync
 import events
 import fxrates
+import health
 import nudge
 import render
+from dates import pacific_today
 import session
 import voice
 import watches
@@ -288,7 +290,10 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                     data = load_data(self.cfg)
                 forecasts = self._forecasts(data)
                 rates = self._rates(data)
-                page = render.fill(template, data, state, area=self._area(), weather=forecasts, rates=rates)
+                page = render.fill(
+                    template, data, state, area=self._area(), weather=forecasts, rates=rates,
+                    last_ingest=last_ingest(self.cfg),
+                )
             except StateError as ex:
                 self._send(500, f"Could not read ticks: {ex}", "text/plain; charset=utf-8")
                 return
@@ -325,7 +330,13 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
         def _data(self):
             try:
                 with self.state_lock:
-                    payload = {"data": load_data(self.cfg), "state": load_state(self.cfg), "server_time": now_iso()}
+                    data = load_data(self.cfg)
+                    payload = {
+                        "data": data,
+                        "state": load_state(self.cfg),
+                        "server_time": now_iso(),
+                        "source_health": health.snapshot(data, last_ingest(self.cfg)),
+                    }
             except StateError as ex:
                 self._json(500, {"ok": False, "error": str(ex)})
                 return
@@ -338,7 +349,9 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                     state = load_state(self.cfg)
                 forecasts = self._forecasts(data)
                 rates = self._rates(data)
-                main, counts, jarvis = render.render_main(data, state, self._area(), weather=forecasts, rates=rates)
+                main, counts, jarvis = render.render_main(
+                    data, state, self._area(), weather=forecasts, rates=rates, last_ingest=last_ingest(self.cfg)
+                )
             except StateError as ex:
                 self._json(500, {"ok": False, "error": str(ex)})
                 return
@@ -684,7 +697,10 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                 return
             zone, _label = render.resolve_display()
             moment = dt.datetime.now(dt.timezone.utc)
-            facts = voice.board_facts(data, state, moment.astimezone(zone).date(), moment, zone)
+            facts = voice.board_facts(
+                data, state, moment.astimezone(zone).date(), moment, zone,
+                due_today=pacific_today(moment),
+            )
             self._json(200, {"ok": True, "answer": voice.answer(payload.get("text") or "", facts)})
 
         def _decision_apply(self, payload):

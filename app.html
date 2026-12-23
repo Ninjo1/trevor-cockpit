@@ -123,6 +123,17 @@ h1 { font-size: 20px; letter-spacing: 0.04em; margin: 0; font-weight: 750; }
 li.wait.hot { border-left: 3px solid var(--r); padding-left: 8px; }
 form.move { display: flex; gap: 8px; align-items: center; }
 form.move select { min-height: 44px; }
+#source-health {
+  border: 1px solid var(--l); border-radius: 12px; padding: 8px 10px; margin: 8px 0;
+  background: var(--p);
+}
+#source-health h2 { margin: 0 0 4px; font-size: 16px; }
+#source-health ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+#source-health li { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; }
+#source-health .st { font-weight: 750; text-transform: lowercase; }
+#source-health li.fresh .st { color: var(--g); }
+#source-health .when { color: var(--m); font-size: 13px; }
+.feed-note { margin: 6px 0; font-size: 14px; }
 .clocks {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px; margin-top: 8px;
