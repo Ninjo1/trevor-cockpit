@@ -54,6 +54,11 @@ def check(base, user, password):
     text = visible(page)
     report["has_restaurants"] = "North Pier Cafe" in page or "Restaurants" in page
     report["has_clocks"] = "Vancouver" in page and "Amsterdam" in page and "San Diego" not in page
+    report["has_source_health"] = 'id="source-health"' in page and "Source health" in page
+    report["has_commands"] = 'id="commands"' in page and "Queue command" in page
+    report["has_money_scope"] = "3D Maritime and FiFi4 only" in page
+    clocks = page.split('id="clocks"', 1)[-1].split("</header>", 1)[0] if 'id="clocks"' in page else ""
+    report["health_apart_from_clocks"] = "Source health" not in clocks
     report["has_fx"] = "USD to CAD" in page
     report["has_principles"] = "Principles" in page
     report["has_emails"] = "Emails waiting" in page
@@ -76,7 +81,7 @@ def check(base, user, password):
         failures.append("auth")
     if report["page"] != 200:
         failures.append("page")
-    for key in ("has_restaurants", "has_clocks", "has_fx", "has_principles", "has_emails", "has_money", "has_manifest", "tick_visible"):
+    for key in ("has_restaurants", "has_clocks", "has_source_health", "health_apart_from_clocks", "has_commands", "has_money_scope", "has_fx", "has_principles", "has_emails", "has_money", "has_manifest", "tick_visible"):
         if not report[key]:
             failures.append(key)
     if report["tick"] != 200:

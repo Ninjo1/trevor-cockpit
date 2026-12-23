@@ -22,12 +22,15 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import commands
 import decisions
 import done_sync
 import events
 import fxrates
+import health
 import nudge
 import render
+from dates import pacific_today
 import session
 import voice
 import watches
@@ -37,7 +40,7 @@ from shape import prepare_payload
 from auth import basic_ok, bearer_ok, origin_allowed
 from html import escape
 from icons import MANIFEST, icon_png
-from store import Config, StateError, data_dir_writable, last_ingest, load_data, load_state, record_ingest, save_data, save_state
+from store import Config, StateError, data_dir_writable, last_ingest, load_data, load_disk_data, load_state, record_ingest, save_data, save_state
 from validate import validate_data
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -288,7 +291,14 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                     data = load_data(self.cfg)
                 forecasts = self._forecasts(data)
                 rates = self._rates(data)
-                page = render.fill(template, data, state, area=self._area(), weather=forecasts, rates=rates)
+                queued = commands.list_commands(self.cfg)
+                page = render.fill(
+                    template, data, state, area=self._area(), weather=forecasts, rates=rates,
+                    last_ingest=last_ingest(self.cfg),
+                    commands=queued["items"],
+                    bridge=queued["bridge"],
+                    store_version=queued["store_version"],
+                )
             except StateError as ex:
                 self._send(500, f"Could not read ticks: {ex}", "text/plain; charset=utf-8")
                 return
@@ -325,7 +335,13 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
         def _data(self):
             try:
                 with self.state_lock:
-                    payload = {"data": load_data(self.cfg), "state": load_state(self.cfg), "server_time": now_iso()}
+                    data = load_data(self.cfg)
+                    payload = {
+                        "data": data,
+                        "state": load_state(self.cfg),
+                        "server_time": now_iso(),
+                        "source_health": health.snapshot(data, last_ingest(self.cfg)),
+                    }
             except StateError as ex:
                 self._json(500, {"ok": False, "error": str(ex)})
                 return
@@ -338,7 +354,11 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                     state = load_state(self.cfg)
                 forecasts = self._forecasts(data)
                 rates = self._rates(data)
-                main, counts, jarvis = render.render_main(data, state, self._area(), weather=forecasts, rates=rates)
+                queued = commands.list_commands(self.cfg)
+                main, counts, jarvis = render.render_main(
+                    data, state, self._area(), weather=forecasts, rates=rates, last_ingest=last_ingest(self.cfg),
+                    commands=queued["items"], bridge=queued["bridge"], store_version=queued["store_version"],
+                )
             except StateError as ex:
                 self._json(500, {"ok": False, "error": str(ex)})
                 return
@@ -373,6 +393,8 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
             sync_counts = {"done_ids": 0, "undone_ids": 0, "done_ack": 0}
             try:
                 with self.state_lock:
+                    previous = load_disk_data(self.cfg)
+                    health.preserve_last_good(previous, obj)
                     save_data(self.cfg, obj)
                     needs_watches = isinstance(obj.get("watches"), list)
                     needs_sync = done_sync.touches(obj)
@@ -461,6 +483,99 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                 self._json(500, {"ok": False, "error": "could not store ticks"})
                 return
             self._json(200, {"ok": True, "acked": acked, "pending": pending})
+
+        def _command_actor(self):
+            return self.cfg.user or "owner"
+
+        def _command_queue_result(self, payload):
+            try:
+                with self.state_lock:
+                    item, replay = commands.queue_command(self.cfg, payload, self._command_actor())
+            except commands.CommandError as ex:
+                return ex.status, str(ex)
+            except OSError:
+                return 500, "could not store the command"
+            return 200, {"item": item, "replay": replay}
+
+        def _command_queue(self, payload):
+            status, result = self._command_queue_result(payload)
+            if status != 200:
+                self._json(status, {"ok": False, "error": result})
+                return
+            self._json(200, {"ok": True, **result})
+
+        def _command_run_result(self, payload):
+            try:
+                with self.state_lock:
+                    data = load_data(self.cfg)
+                    if not commands.synthetic_enabled():
+                        raise commands.CommandError("synthetic executor is disabled", 503)
+                    item = commands.run_synthetic(
+                        self.cfg,
+                        payload.get("request_id"),
+                        commands.SYNTHETIC_OWNER,
+                        payload.get("version"),
+                        data,
+                    )
+            except commands.CommandError as ex:
+                return ex.status, str(ex)
+            except OSError:
+                return 500, "could not store the command"
+            return 200, item
+
+        def _command_run(self, payload):
+            status, result = self._command_run_result(payload)
+            if status != 200:
+                self._json(status, {"ok": False, "error": result})
+                return
+            self._json(200, {"ok": True, "result": result})
+
+        def _command_review_result(self, payload):
+            try:
+                with self.state_lock:
+                    item = commands.review_command(
+                        self.cfg,
+                        payload.get("request_id"),
+                        self._command_actor(),
+                        payload.get("version"),
+                        payload.get("verdict"),
+                    )
+            except commands.CommandError as ex:
+                return ex.status, str(ex)
+            except OSError:
+                return 500, "could not store the command"
+            return 200, item
+
+        def _command_review(self, payload):
+            status, result = self._command_review_result(payload)
+            if status != 200:
+                self._json(status, {"ok": False, "error": result})
+                return
+            self._json(200, {"ok": True, "result": result})
+
+        def _command_owner_auth(self):
+            if self._basic_ok():
+                return True
+            self._unauthorized("Basic")
+            return False
+
+        def _command_list(self):
+            if not self._command_owner_auth():
+                return
+            try:
+                body = commands.list_commands(self.cfg)
+            except commands.CommandError as ex:
+                self._json(ex.status, {"ok": False, "error": str(ex)})
+                return
+            self._json(200, {"ok": True, **body})
+
+        def _command_bridge(self):
+            if not self._command_owner_auth():
+                return
+            self._json(200, {"ok": True, **commands.bridge_state()})
+
+        def _command_pickup(self):
+            self._json(403, {"ok": False, "error": "ingest bearer cannot read or claim Ask Ed commands"})
 
         def _nudge_apply(self, payload):
             """Queue a draft nudge. This process does not send mail."""
@@ -589,6 +704,15 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
             if op == "events":
                 self._event_write(payload)
                 return
+            if op == "commands":
+                self._command_queue(payload)
+                return
+            if op == "commands/run":
+                self._command_run(payload)
+                return
+            if op == "commands/review":
+                self._command_review(payload)
+                return
             status, result = self._mutate(op, payload)
             if status != 200:
                 self._json(status, {"ok": False, "error": result})
@@ -684,7 +808,10 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                 return
             zone, _label = render.resolve_display()
             moment = dt.datetime.now(dt.timezone.utc)
-            facts = voice.board_facts(data, state, moment.astimezone(zone).date(), moment, zone)
+            facts = voice.board_facts(
+                data, state, moment.astimezone(zone).date(), moment, zone,
+                due_today=pacific_today(moment),
+            )
             self._json(200, {"ok": True, "answer": voice.answer(payload.get("text") or "", facts)})
 
         def _decision_apply(self, payload):
@@ -886,6 +1013,25 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                         "kind": fields.get("kind") or "",
                         "place": fields.get("place") or "",
                     }
+                elif op == "commands":
+                    payload = {
+                        "intent": fields.get("intent"),
+                        "scope": fields.get("scope") or "board",
+                        "target": fields.get("target") or "local",
+                        "approval": fields.get("approval") == "1",
+                        "store_version": fields.get("store_version"),
+                    }
+                elif op == "commands/run":
+                    payload = {
+                        "request_id": fields.get("request_id"),
+                        "version": int(fields.get("version") or 0),
+                    }
+                elif op == "commands/review":
+                    payload = {
+                        "request_id": fields.get("request_id"),
+                        "version": int(fields.get("version") or 0),
+                        "verdict": fields.get("verdict"),
+                    }
                 else:
                     self._send(404, "Not found", "text/plain; charset=utf-8")
                     return
@@ -911,6 +1057,12 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                 status, result = self._nudge_apply(payload)
             elif op == "decision":
                 status, result = self._decision_apply(payload)
+            elif op == "commands":
+                status, result = self._command_queue_result(payload)
+            elif op == "commands/run":
+                status, result = self._command_run_result(payload)
+            elif op == "commands/review":
+                status, result = self._command_review_result(payload)
             else:
                 status, result = self._mutate(op, payload)
             if status != 200:
@@ -986,6 +1138,15 @@ main{max-width:36rem;margin:10vh auto;padding:24px}a{color:#5fe0ff}</style></hea
                     self._nudge_ack()
                 else:
                     self._nudge_list()
+                return
+            if path == "/api/commands" and not write:
+                self._command_list()
+                return
+            if path == "/api/commands/bridge" and not write:
+                self._command_bridge()
+                return
+            if path == "/api/commands/pickup" and write:
+                self._command_pickup()
                 return
             if not write and path == "/api/voice/draft_requests":
                 self._voice_list()

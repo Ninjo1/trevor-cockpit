@@ -7,13 +7,14 @@ import datetime as dt
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from dates import due_is_valid
+from health import COVERAGE_STAMPS, STATUSES, stamp_is_future
 from shape import SOURCE_KINDS
 
 ITEM_KINDS = {"task", "email", "draft", "meeting", "money"}
 SECTIONS = {"now", "open", "waiting", "watch", "owed", "money"}
 AREAS_HINT = {"Echandia", "FiFi4", "Personal", "Personal / Own cos", "Household"}
 ITEM_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,80}\Z")
-DUE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 TRAVEL_KINDS = {"flight", "hotel", "car", "train", "other"}
 MAX_ITEMS = 2000
 
@@ -72,6 +73,8 @@ def validate_data(obj):
         raise ValueError("fx_usdcad must be a number")
     if "generated_at" in obj and obj["generated_at"] is not None and not isinstance(obj["generated_at"], str):
         raise ValueError("generated_at must be a string")
+    if "generated_at" in obj and obj["generated_at"] not in (None, ""):
+        _optional_stamp(obj.get("generated_at"), "generated_at")
     if "schema" in obj and obj["schema"] is not None and not isinstance(obj["schema"], int):
         raise ValueError("schema must be an integer")
     if "weather_places" in obj and obj["weather_places"] is not None:
@@ -88,6 +91,14 @@ def validate_data(obj):
         _http_url(obj["notion_brief_url"], "notion_brief_url")
     if "money_owed" in obj and obj["money_owed"] is not None:
         _money_owed(obj["money_owed"])
+    if "waiting_on" in obj and obj["waiting_on"] is not None:
+        _waiting_on(obj["waiting_on"])
+    if "source_health" in obj and obj["source_health"] is not None:
+        _source_health(obj["source_health"])
+    if "feeds" in obj and obj["feeds"] is not None:
+        _feeds(obj["feeds"])
+    if "money_owed_feed" in obj and obj["money_owed_feed"] is not None:
+        _feed_row(obj["money_owed_feed"], "money_owed_feed")
     return obj
 
 
@@ -201,9 +212,9 @@ def _items(items):
         if "section" in item and item["section"] is not None and item["section"] not in SECTIONS:
             raise ValueError(f"items[{index}].section is not a known section")
         if "due" in item and item["due"] not in (None, "") and (
-            not isinstance(item["due"], str) or not DUE.fullmatch(item["due"])
+            not isinstance(item["due"], str) or not due_is_valid(item["due"])
         ):
-            raise ValueError(f"items[{index}].due must be YYYY-MM-DD")
+            raise ValueError(f"items[{index}].due must be YYYY-MM-DD or an ISO 8601 time")
         if "done" in item and not isinstance(item["done"], bool):
             raise ValueError(f"items[{index}].done must be true or false")
         if "priority" in item and item["priority"] is not None and not isinstance(item["priority"], str):
@@ -295,9 +306,9 @@ def _money(rows):
         if "area" in row and row["area"] is not None and not isinstance(row["area"], str):
             raise ValueError(f"money[{index}].area must be a string")
         if "due" in row and row["due"] not in (None, "") and (
-            not isinstance(row["due"], str) or not DUE.fullmatch(row["due"])
+            not isinstance(row["due"], str) or not due_is_valid(row["due"])
         ):
-            raise ValueError(f"money[{index}].due must be YYYY-MM-DD")
+            raise ValueError(f"money[{index}].due must be YYYY-MM-DD or an ISO 8601 time")
 
 
 def _money_owed(rows):
@@ -319,9 +330,9 @@ def _money_owed(rows):
         if "amount" in row and row["amount"] is not None and not isinstance(row["amount"], str) and not _number(row["amount"]):
             raise ValueError(f"money_owed[{index}].amount must be a string or number")
         if "due" in row and row["due"] not in (None, "") and (
-            not isinstance(row["due"], str) or not DUE.fullmatch(row["due"])
+            not isinstance(row["due"], str) or not due_is_valid(row["due"])
         ):
-            raise ValueError(f"money_owed[{index}].due must be YYYY-MM-DD")
+            raise ValueError(f"money_owed[{index}].due must be YYYY-MM-DD or an ISO 8601 time")
         if "days_overdue" in row and row["days_overdue"] is not None and not _number(row["days_overdue"]):
             raise ValueError(f"money_owed[{index}].days_overdue must be a number")
         if "url" in row and row["url"] not in (None, ""):
@@ -401,3 +412,79 @@ def _watches(rows):
     import watches
 
     watches.apply_payload({"watches": {}}, rows)
+
+
+def _optional_stamp(value, field):
+    if value in (None, ""):
+        return
+    if not isinstance(value, str) or not due_is_valid(value):
+        raise ValueError(f"{field} must be YYYY-MM-DD or an ISO 8601 time")
+    if stamp_is_future(value):
+        raise ValueError(f"{field} must not be in the future")
+
+
+def _waiting_on(rows):
+    if not isinstance(rows, list):
+        raise ValueError("waiting_on must be a list")
+    if len(rows) > MAX_ITEMS:
+        raise ValueError("waiting_on is too long")
+    seen = set()
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"waiting_on[{index}] must be an object")
+        if row.get("id") not in (None, ""):
+            _loose_id(row.get("id"), 80, f"waiting_on[{index}].id")
+            if row["id"] in seen:
+                raise ValueError("duplicate waiting_on id")
+            seen.add(row["id"])
+        for key in ("who", "what", "title", "channel", "url", "area"):
+            if key in row and row[key] is not None and not isinstance(row[key], str):
+                raise ValueError(f"waiting_on[{index}].{key} must be a string")
+        if "since" in row and row["since"] not in (None, ""):
+            if not isinstance(row["since"], str) or not due_is_valid(row["since"]):
+                raise ValueError(f"waiting_on[{index}].since must be YYYY-MM-DD or an ISO 8601 time")
+        if "days_waiting" in row and row["days_waiting"] is not None and not _number(row["days_waiting"]):
+            raise ValueError(f"waiting_on[{index}].days_waiting must be a number")
+
+
+def _feed_row(row, field):
+    if not isinstance(row, dict):
+        raise ValueError(f"{field} must be an object")
+    if "status" in row and row["status"] not in (None, ""):
+        if not isinstance(row["status"], str) or row["status"].strip().lower() not in STATUSES:
+            raise ValueError(f"{field}.status must be fresh, stale, missing, error, or unknown")
+    if "verified" in row and row["verified"] is not None and not isinstance(row["verified"], bool):
+        raise ValueError(f"{field}.verified must be true or false")
+    for key in ("id", "label", "name", "kind"):
+        if key in row and row[key] is not None and not isinstance(row[key], str):
+            raise ValueError(f"{field}.{key} must be a string")
+    for key in COVERAGE_STAMPS:
+        if key in row:
+            _optional_stamp(row.get(key), f"{field}.{key}")
+    for key in ("expected_pages", "checked_pages", "rejected_rows", "row_count"):
+        if key in row and row[key] is not None and not _number(row[key]):
+            raise ValueError(f"{field}.{key} must be a number")
+    for key in ("scope", "expected_accounts", "checked_accounts"):
+        if key in row and row[key] is not None:
+            if not isinstance(row[key], list) or not all(isinstance(item, str) for item in row[key]):
+                raise ValueError(f"{field}.{key} must be a list of strings")
+    if "preserved_last_good" in row and row["preserved_last_good"] is not None and not isinstance(row["preserved_last_good"], bool):
+        raise ValueError(f"{field}.preserved_last_good must be true or false")
+
+
+def _source_health(rows):
+    if not isinstance(rows, list):
+        raise ValueError("source_health must be a list")
+    if len(rows) > 50:
+        raise ValueError("source_health is too long")
+    for index, row in enumerate(rows):
+        _feed_row(row, f"source_health[{index}]")
+
+
+def _feeds(feeds):
+    if not isinstance(feeds, dict):
+        raise ValueError("feeds must be an object")
+    for key, row in feeds.items():
+        if row is None:
+            continue
+        _feed_row(row, f"feeds.{key}")

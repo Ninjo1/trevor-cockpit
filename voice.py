@@ -83,12 +83,14 @@ def finish_draft(state, request_id, weblink, now_iso):
     raise KeyError(request_id)
 
 
-def board_facts(data, state, today, now, zone):
+def board_facts(data, state, today, now, zone, due_today=None):
     """Facts the local answerer is allowed to use. No network calls."""
     import render
+    from dates import calendar_day, pacific_today
 
     if now.tzinfo is None:
         now = now.replace(tzinfo=dt.timezone.utc)
+    due_today = due_today or pacific_today(now)
     rows = render.merged(data or {}, state or {})
     due = []
     do_now = []
@@ -97,9 +99,10 @@ def board_facts(data, state, today, now, zone):
             continue
         if item.get("section") == "waiting":
             continue
-        if item.get("due") == today.isoformat():
+        due_day = calendar_day(item.get("due"))
+        if due_day == due_today:
             due.append(item.get("title") or "Untitled")
-        if render.derive_quadrant(item, today) == "do_now":
+        if render.derive_quadrant(item, due_today) == "do_now":
             do_now.append(item.get("title") or "Untitled")
     waiting = []
     source = (data or {}).get("waiting_on")
