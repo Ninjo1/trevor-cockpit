@@ -181,12 +181,18 @@ def save_store(cfg, store):
 def append_audit(cfg, event):
     os.makedirs(cfg.data_dir, exist_ok=True)
     path = audit_path(cfg)
+    existing = ""
+    if os.path.exists(path):
+        read_audit(cfg)
+        with open(path, encoding="utf-8") as handle:
+            existing = handle.read()
+        if existing and not existing.endswith("\n"):
+            freeze(cfg, "command audit log is truncated")
+            raise CommandError("command audit log is truncated", 500)
     line = json.dumps(event, ensure_ascii=False) + "\n"
 
     def write_fn(handle):
-        if os.path.exists(path):
-            with open(path, encoding="utf-8") as existing:
-                handle.write(existing.read())
+        handle.write(existing)
         handle.write(line)
 
     atomic_write(path, write_fn)
@@ -194,21 +200,28 @@ def append_audit(cfg, event):
 
 
 def read_audit(cfg):
+    """Return audit rows. A malformed or truncated line fails closed and leaves the log unchanged."""
     path = audit_path(cfg)
     if not os.path.exists(path):
         return []
     rows = []
     with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
+        raw = handle.read()
+    if raw and not raw.endswith("\n"):
+        freeze(cfg, "command audit log is truncated")
+        raise CommandError("command audit log is truncated", 500)
+    for index, line in enumerate(raw.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError as ex:
+            freeze(cfg, f"command audit log line {index} is malformed")
+            raise CommandError("command audit log is malformed", 500) from ex
+        if not isinstance(row, dict):
+            freeze(cfg, f"command audit log line {index} is not an object")
+            raise CommandError("command audit log is malformed", 500)
+        rows.append(row)
     return rows
 
 

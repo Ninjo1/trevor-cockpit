@@ -8,7 +8,7 @@ import os
 import tarfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKIP_DIRS = {".git", "__pycache__", "var", "backups"}
+SKIP_DIRS = {".git", "__pycache__", "var", "backups", "scratch"}
 SKIP_NAMES = {
     "data.json",
     "state.json",

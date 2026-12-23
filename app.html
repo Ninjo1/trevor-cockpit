@@ -183,14 +183,27 @@ form.move select { min-height: 44px; }
   background: color-mix(in srgb, var(--bg) 92%, transparent);
   backdrop-filter: blur(8px);
 }
+html { scroll-padding-bottom: 96px; }
+@media (max-width: 720px) {
+  #status { position: static; }
+}
+html.large-text #status { position: static; }
 #counts { color: var(--m); font-size: 14px; }
 #save { font-weight: 750; font-size: 14px; padding: 4px 8px; border-radius: 6px; }
 #save.ok { color: var(--g); }
 #save.warn { background: var(--a); color: #1a1200; }
 main {
-  padding: 4px 16px calc(48px + env(safe-area-inset-bottom));
+  padding: 4px 16px calc(96px + env(safe-area-inset-bottom));
   padding-left: calc(16px + env(safe-area-inset-left));
   padding-right: calc(16px + env(safe-area-inset-right));
+}
+@media (max-width: 720px) {
+  header, #status, main, footer {
+    padding-right: calc(68px + env(safe-area-inset-right));
+  }
+}
+html.large-text header, html.large-text #status, html.large-text main, html.large-text footer {
+  padding-right: calc(68px + env(safe-area-inset-right));
 }
 .banner { background: var(--p); border: 1px solid var(--l); border-radius: 10px; padding: 10px 12px; }
 #chips { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0 12px; -webkit-overflow-scrolling: touch; }
@@ -364,9 +377,12 @@ details.keep.quad > summary small { color: var(--m); font-weight: 600; }
 .q.done .qtext { color: var(--m); text-decoration: line-through; }
 .draftwait { color: var(--a); font-weight: 750; }
 #mic {
-  position: fixed; z-index: 30; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom));
-  width: 56px; height: 56px; border-radius: 28px; border: 1px solid var(--c);
+  position: fixed; z-index: 30; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom));
+  width: 48px; height: 48px; border-radius: 24px; border: 1px solid var(--c);
   background: var(--p); color: var(--c); font-weight: 750; cursor: pointer;
+}
+@media (max-width: 720px) {
+  #mic { right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); }
 }
 #voice {
   position: fixed; z-index: 30; right: 16px; left: 16px; bottom: calc(80px + env(safe-area-inset-bottom));

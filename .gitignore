@@ -13,3 +13,4 @@ command_pending.json
 commands.lock
 commands.frozen
 cockpit-staging-source.tar.gz
+scratch/
