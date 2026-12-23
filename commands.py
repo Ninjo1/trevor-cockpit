@@ -77,6 +77,13 @@ def bridge_state():
     enabled = synthetic_enabled()
     state = dict(BRIDGE)
     state["synthetic_enabled"] = enabled
+    state["ed_claim_contract"] = {
+        "enabled": False,
+        "route": None,
+        "missing_capability": (
+            "No verified Ed identity or independently authenticated claim endpoint is configured."
+        ),
+    }
     state["executor"] = SYNTHETIC_OWNER if enabled else None
     if enabled:
         state["label"] = "Synthetic local executor, not Ed. Disabled in production by default."

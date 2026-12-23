@@ -34,7 +34,8 @@ def keep(path):
 
 
 def main():
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    os.makedirs(os.path.dirname(OUT) or ".", exist_ok=True)
+    included = []
     with tarfile.open(OUT, "w:gz") as archive:
         for dirpath, dirs, files in os.walk(ROOT):
             dirs[:] = [name for name in dirs if name not in SKIP_DIRS]
@@ -42,8 +43,16 @@ def main():
                 path = os.path.join(dirpath, name)
                 if not keep(path):
                     continue
-                archive.add(path, arcname=os.path.relpath(path, ROOT))
+                rel = os.path.relpath(path, ROOT)
+                archive.add(path, arcname=rel)
+                included.append(rel.replace("\\", "/"))
+    included.sort()
+    digest = __import__("hashlib").sha256(open(OUT, "rb").read()).hexdigest()
     print(OUT)
+    print("sha256 " + digest)
+    print("files " + str(len(included)))
+    for name in included:
+        print(name)
 
 
 if __name__ == "__main__":

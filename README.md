@@ -218,6 +218,8 @@ The Ask Ed queue accepts only owner-approved `read_board` and `draft_local` demo
 
 `python3 scripts/export_synthetic_archive.py` writes a source archive with synthetic fixtures and no secrets or live records.
 
+The Ed claim and receipt contract lives in `ed_claim.py`. It is disabled. No claim route is enabled, and no Ed token is issued. A future adapter would need a verified Ed identity separate from the owner session, the ingest bearer, and the synthetic executor, and it could only claim one assigned request and append one receipt.
+
 `source_health` is an optional list of `{id, label, status, checked_at, verified}`. `status` is `fresh`, `stale`, `missing`, `error`, or `unknown`. The board shows these in a Source health section, separate from the location clocks. `generated_at` and the last ingest time appear there too. A push that omits `source_health` still loads. Those sources show as unknown.
 
 Due badges, overdue counts, waiting age, and Do now urgency use the America/Vancouver calendar day. Calendar meetings still use the current-location zone.

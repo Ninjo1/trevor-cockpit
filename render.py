@@ -2381,7 +2381,10 @@ def waiting_html(data, state, today, area):
         since_shown = since_day.isoformat() if since_day is not None else ""
         linked = items_by_id.get(row["id"]) if isinstance(items_by_id.get(row["id"]), dict) else {}
         draft_href = _draft_href(row) or _draft_href(linked)
-        biz = business_key(row.get("business") if row.get("business") not in (None, "") else linked.get("business"))
+        raw_biz = row.get("business") if row.get("business") not in (None, "") else linked.get("business")
+        if raw_biz in (None, ""):
+            raw_biz = row.get("area") or linked.get("area")
+        biz = business_key(raw_biz)
         source_row = row if source_key(row) else linked
         since_html = f'<span>since {e(since_shown)}</span>' if since_shown else '<span>since date missing</span>'
         body += (

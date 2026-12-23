@@ -34,6 +34,7 @@
   --llc: #c084fc;
   color-scheme: dark;
 }
+:focus-visible { outline: 3px solid var(--c); outline-offset: 2px; }
 html.light {
   --bg: #f4f7fb;
   --p: #ffffff;
@@ -211,6 +212,14 @@ main {
 .chip[data-area="Personal"].on { background: var(--per); color: #07140d; }
 #biz { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0 4px; -webkit-overflow-scrolling: touch; }
 #biz .chip { font-size: 16px; }
+@media (max-width: 520px) {
+  #biz { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; }
+  #biz .chip { font-size: 14px; padding: 0 4px; }
+}
+html.large-text { font-size: 125%; }
+html.large-text body { font-size: 1.15rem; }
+html.large-text .ttl { font-size: 1.35rem; }
+html.large-text .btn, html.large-text .chip { min-height: 48px; }
 #biz .chip[data-business="echandia"] { border-color: var(--ech); }
 #biz .chip[data-business="fifi4"] { border-color: var(--fif); }
 #biz .chip[data-business="3dm"] { border-color: var(--dm); }
@@ -830,6 +839,34 @@ footer { margin-top: 28px; font-size: 14px; }
     app.querySelectorAll("[data-business]").forEach((node) => {
       node.hidden = business !== "all" && node.dataset.business !== business;
     });
+    app.querySelectorAll("h3.ah").forEach((head) => {
+      const list = head.nextElementSibling;
+      const any = !!(list && [...list.querySelectorAll("li")].some((row) => !row.hidden));
+      head.hidden = business !== "all" && !any;
+      if (list && list.tagName === "UL") list.hidden = business !== "all" && !any;
+    });
+    const setCount = (box, shown) => {
+      if (!box) return;
+      const small = box.querySelector("h2 small, summary small");
+      if (!small) return;
+      if (!small.dataset.total) small.dataset.total = small.textContent;
+      small.textContent = business === "all" ? small.dataset.total : String(shown);
+    };
+    app.querySelectorAll("section.quad, details.quad, #waiting-on, #emails, #donebox, details.keep").forEach((box) => {
+      const rows = [...box.querySelectorAll("li[data-business]")];
+      if (!rows.length) return;
+      setCount(box, rows.filter((row) => !row.hidden).length);
+    });
+    const counts = byId("counts");
+    if (counts) {
+      if (!counts.dataset.total) counts.dataset.total = counts.textContent;
+      if (business === "all") {
+        counts.textContent = counts.dataset.total;
+      } else {
+        const shown = (selector) => [...app.querySelectorAll(selector)].filter((row) => !row.hidden).length;
+        counts.textContent = shown("#quadrant-do_now li.it") + " now, " + shown("#emails li.it") + " email, " + shown("#donebox li.it") + " done";
+      }
+    }
   }
 
   document.addEventListener("click", (ev) => {
