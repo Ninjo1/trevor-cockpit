@@ -8,7 +8,7 @@ import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dates import due_is_valid
-from health import STATUSES
+from health import COVERAGE_STAMPS, STATUSES, stamp_is_future
 from shape import SOURCE_KINDS
 
 ITEM_KINDS = {"task", "email", "draft", "meeting", "money"}
@@ -73,6 +73,8 @@ def validate_data(obj):
         raise ValueError("fx_usdcad must be a number")
     if "generated_at" in obj and obj["generated_at"] is not None and not isinstance(obj["generated_at"], str):
         raise ValueError("generated_at must be a string")
+    if "generated_at" in obj and obj["generated_at"] not in (None, ""):
+        _optional_stamp(obj.get("generated_at"), "generated_at")
     if "schema" in obj and obj["schema"] is not None and not isinstance(obj["schema"], int):
         raise ValueError("schema must be an integer")
     if "weather_places" in obj and obj["weather_places"] is not None:
@@ -417,6 +419,8 @@ def _optional_stamp(value, field):
         return
     if not isinstance(value, str) or not due_is_valid(value):
         raise ValueError(f"{field} must be YYYY-MM-DD or an ISO 8601 time")
+    if stamp_is_future(value):
+        raise ValueError(f"{field} must not be in the future")
 
 
 def _waiting_on(rows):
@@ -454,9 +458,18 @@ def _feed_row(row, field):
     for key in ("id", "label", "name", "kind"):
         if key in row and row[key] is not None and not isinstance(row[key], str):
             raise ValueError(f"{field}.{key} must be a string")
-    for key in ("checked_at", "as_of", "generated_at", "at"):
+    for key in COVERAGE_STAMPS:
         if key in row:
             _optional_stamp(row.get(key), f"{field}.{key}")
+    for key in ("expected_pages", "checked_pages", "rejected_rows", "row_count"):
+        if key in row and row[key] is not None and not _number(row[key]):
+            raise ValueError(f"{field}.{key} must be a number")
+    for key in ("scope", "expected_accounts", "checked_accounts"):
+        if key in row and row[key] is not None:
+            if not isinstance(row[key], list) or not all(isinstance(item, str) for item in row[key]):
+                raise ValueError(f"{field}.{key} must be a list of strings")
+    if "preserved_last_good" in row and row["preserved_last_good"] is not None and not isinstance(row["preserved_last_good"], bool):
+        raise ValueError(f"{field}.preserved_last_good must be true or false")
 
 
 def _source_health(rows):

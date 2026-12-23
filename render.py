@@ -1498,7 +1498,10 @@ def _money_feed_note(feed):
     stamp = stamp_pacific(feed.get("checked_at")) if feed.get("checked_at") else ""
     when = f"Last source time {stamp}." if stamp else "No source timestamp."
     if feed.get("verified_zero"):
-        return f'<p class="feed-note" data-feed="money_owed" data-status="fresh">Verified zero outstanding. Checked {e(stamp)}.</p>'
+        return (
+            f'<p class="feed-note" data-feed="money_owed" data-status="fresh">'
+            f"Verified zero outstanding for 3D Maritime and FiFi4 only. Checked {e(stamp)}.</p>"
+        )
     if status == "missing":
         return f'<p class="feed-note stale-amber" data-feed="money_owed" data-status="missing">Money owed feed is missing. {e(when)}</p>'
     if status == "error":
@@ -1518,9 +1521,10 @@ def money_owed_html(data, today, now=None):
     states that the feed is missing, stale, errored, or unverified.
     Overdue counts are recomputed from due dates in Pacific time.
     """
-    if not isinstance(data, dict) or "money_owed" not in data or data.get("money_owed") is None:
-        return ""
-    raw = data.get("money_owed")
+    if not isinstance(data, dict):
+        data = {}
+    present = "money_owed" in data and data.get("money_owed") is not None
+    raw = data.get("money_owed") if present else None
     rows = []
     if isinstance(raw, list):
         for row in raw:
@@ -1531,14 +1535,39 @@ def money_owed_html(data, today, now=None):
                 continue
             rows.append((key, row))
     feed = money_feed_state(data, now)
+    scope = (
+        '<p class="scope-note" data-scope="3dm fifi4">This panel covers 3D Maritime and FiFi4 only. '
+        "Echandia, Trustara, TRD, and other businesses are out of scope. "
+        "A zero here is not a statement that every debt is zero.</p>"
+    )
+    coverage = feed.get("coverage") or {}
+    coverage_line = ""
+    if coverage:
+        pages = ""
+        if coverage.get("expected_pages") is not None or coverage.get("checked_pages") is not None:
+            pages = f" Pages {coverage.get('checked_pages') or 0} of {coverage.get('expected_pages') or 0}."
+        attempt = stamp_pacific(coverage.get("last_attempt_at")) if coverage.get("last_attempt_at") else "none"
+        complete = stamp_pacific(coverage.get("last_complete_at")) if coverage.get("last_complete_at") else "none"
+        coverage_line = (
+            f'<p class="coverage-note">Coverage {"complete" if coverage.get("complete") else "incomplete"}.'
+            f"{pages} Last attempt {e(attempt)}. Last complete {e(complete)}.</p>"
+        )
+    preserved = ""
+    if feed.get("preserved_last_good"):
+        preserved = '<p class="feed-note stale-amber">Showing the last complete snapshot. The latest import was partial or failed.</p>'
     head = (
         '<section id="money-owed"><h2><span>Money owed</span>'
         f"{readonly_mark()}</h2>"
+        + scope
         + _money_feed_note(feed)
+        + coverage_line
+        + preserved
     )
+    if not present:
+        return head + '<p class="empty">Money owed is unknown. The feed key is missing. This is not a verified zero balance.</p></section>'
     if not rows:
         if feed.get("verified_zero"):
-            return head + '<p class="empty">Nothing outstanding</p></section>'
+            return head + '<p class="empty">Nothing outstanding for 3D Maritime and FiFi4.</p></section>'
         if feed.get("status") == "stale":
             empty = "No rows in the last stale feed. This is not a verified zero balance."
         elif feed.get("status") == "error":
@@ -1568,12 +1597,14 @@ def money_owed_html(data, today, now=None):
             currency = clean_text(row.get("currency") or "")
             number = _amount_number(row.get("amount"))
             if number is None:
-                shown = clean_text(row.get("amount"))
+                shown = "amount unknown"
             else:
                 shown = f"{number:,.2f}"
                 if currency:
                     totals[currency] = totals.get(currency, 0.0) + number
-            if currency and currency not in shown:
+            if not currency:
+                shown = f"{shown} currency unknown".strip()
+            elif currency not in shown:
                 shown = f"{currency} {shown}".strip()
             href = safe_href(row.get("url"))
             who = e(row.get("who") or "Unknown")
@@ -1613,6 +1644,78 @@ def money_owed_html(data, today, now=None):
             f"<h3>{e(BUSINESS_LABELS[key])}</h3>{body}{subtotals}</div>"
         )
     return head + "".join(groups) + "</section>"
+
+
+def commands_html(commands=None, bridge=None):
+    """Owner command queue. Synthetic executor only. Not Ed."""
+    bridge = bridge or {}
+    rows = commands if isinstance(commands, list) else []
+    blocker = bridge.get("blocker") or "No authenticated Ed bridge is configured."
+    label = bridge.get("label") or "Synthetic local executor, not Ed"
+    form = (
+        '<form class="cmd" method="post" action="form/commands" autocomplete="off">'
+        '<label>Intent<select name="intent" aria-label="Command intent">'
+        '<option value="read_board">Read board</option>'
+        '<option value="draft_local">Draft local</option>'
+        "</select></label>"
+        '<label>Scope<input name="scope" value="board" aria-label="Command scope"></label>'
+        '<label>Target<input name="target" value="local" aria-label="Command target"></label>'
+        '<label class="ck"><input type="checkbox" name="approval" value="1"> Approve this local demonstration</label>'
+        '<button class="btn" type="submit">Queue command</button></form>'
+    )
+    body = ""
+    if not rows:
+        body = '<p class="empty">No commands queued.</p>'
+    else:
+        body = "<ul>"
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            status = row.get("status") or "queued"
+            rid = row.get("request_id") or ""
+            version = row.get("version") or 1
+            actions = ""
+            if status == "queued":
+                actions += (
+                    f'<form method="post" action="form/commands/run">{_hidden("request_id", rid)}'
+                    f'{_hidden("version", str(version))}'
+                    f'<button class="btn" type="submit">Run synthetic pickup</button></form>'
+                )
+            if status == "reported":
+                actions += (
+                    f'<form method="post" action="form/commands/review">{_hidden("request_id", rid)}'
+                    f'{_hidden("version", str(version))}{_hidden("verdict", "verified")}'
+                    f'<button class="btn" type="submit">Verify evidence</button></form>'
+                    f'<form method="post" action="form/commands/review">{_hidden("request_id", rid)}'
+                    f'{_hidden("version", str(version))}{_hidden("verdict", "failed")}'
+                    f'<button class="btn ghost" type="submit">Reject evidence</button></form>'
+                )
+            evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+            evid_bits = []
+            if evidence.get("kind"):
+                evid_bits.append(str(evidence.get("kind")))
+            if evidence.get("draft"):
+                evid_bits.append(str(evidence.get("draft")))
+            if evidence.get("label"):
+                evid_bits.append(str(evidence.get("label")))
+            if evidence.get("sent") is False:
+                evid_bits.append("not sent")
+            evid = clean_text(" ".join(evid_bits))
+            body += (
+                f'<li class="cmd-row" data-status="{e_raw(status)}" data-id="{e_raw(rid)}">'
+                f'<b>{e(rid)}</b> <span class="st">{e(status)}</span> '
+                f'<span>{e(row.get("intent") or "")}</span> '
+                f'<span>{e(row.get("scope") or "")}</span> '
+                f'<span>{e(row.get("target") or "")}</span> '
+                + (f'<span class="when">{e(evid)}</span>' if evid else "")
+                + f'<div class="rowtools">{actions}</div></li>'
+            )
+        body += "</ul>"
+    return (
+        '<section id="commands"><h2>Command queue</h2>'
+        f'<p class="meta">{e(label)}. {e(blocker)}</p>'
+        f"{form}{body}</section>"
+    )
 
 
 def source_health_html(data, last_ingest=None, now=None):
@@ -2293,7 +2396,7 @@ def waiting_html(data, state, today, area):
     )
 
 
-def render_main(data, state, area="All", today=None, zone=None, zone_label=None, weather=None, now=None, rates=None, env=None, last_ingest=None):
+def render_main(data, state, area="All", today=None, zone=None, zone_label=None, weather=None, now=None, rates=None, env=None, last_ingest=None, commands=None, bridge=None):
     if zone is None:
         located = zone_from_location(data)
         if located:
@@ -2327,6 +2430,7 @@ def render_main(data, state, area="All", today=None, zone=None, zone_label=None,
     blocks, delete_count = eisenhower_blocks(active_tasks, today, area, group)
     jarvis = jarvis_html(data, active_tasks, today)
     html_out = source_health_html(data, last_ingest, clock)
+    html_out += commands_html(commands, bridge)
     html_out += decisions_html(data, state, clock)
     html_out += f'<div class="home-top">{blocks["do_now"]}{waiting_html(data, state, today, area)}</div>'
     html_out += (
@@ -2456,7 +2560,7 @@ def json_for_script(rates):
     return json.dumps(payload).replace("<", "\\u003c")
 
 
-def fill(template, data, state, area="All", today=None, env=None, weather=None, now=None, rates=None, last_ingest=None):
+def fill(template, data, state, area="All", today=None, env=None, weather=None, now=None, rates=None, last_ingest=None, commands=None, bridge=None):
     located = zone_from_location(data)
     if located:
         zone, zone_label = located
@@ -2467,7 +2571,7 @@ def fill(template, data, state, area="All", today=None, env=None, weather=None, 
     if getattr(moment, "tzinfo", None) is None:
         moment = moment.replace(tzinfo=dt.timezone.utc)
     main, counts, jarvis = render_main(
-        data, state, area, today=today, zone=zone, zone_label=zone_label, weather=weather, now=moment, rates=rates, env=env, last_ingest=last_ingest
+        data, state, area, today=today, zone=zone, zone_label=zone_label, weather=weather, now=moment, rates=rates, env=env, last_ingest=last_ingest, commands=commands, bridge=bridge
     )
     clock_day = today or moment.astimezone(zone).date()
     generated = utc((data or {}).get("generated_at")) if isinstance(data, dict) else None

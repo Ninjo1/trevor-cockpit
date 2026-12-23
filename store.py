@@ -221,6 +221,15 @@ def save_state(cfg, state, now=None):
     return state
 
 
+def load_disk_data(cfg):
+    """Return stored data.json, or None when the board is still on the sample."""
+    path = data_path(cfg)
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
 def load_data(cfg):
     path = data_path(cfg)
     if os.path.exists(path):

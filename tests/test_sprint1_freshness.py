@@ -142,12 +142,16 @@ class MoneyFeedTests(unittest.TestCase):
         self.assertIn("stale", html.lower())
         self.assertIn("not a verified zero", html.lower())
 
-    def test_missing_key_hides_the_panel(self):
+    def test_missing_key_shows_unknown_panel(self):
         data = self._empty()
         del data["money_owed"]
-        self.assertEqual(render.money_owed_html(data, dt.date(2026, 12, 23)), "")
+        html = render.money_owed_html(data, dt.date(2026, 12, 23))
+        self.assertIn('id="money-owed"', html)
+        self.assertIn("unknown", html.lower())
+        self.assertIn("3D Maritime and FiFi4 only", html)
+        self.assertNotIn("Nothing outstanding", html)
         state = health.money_feed_state(data)
-        self.assertEqual(state["status"], "missing")
+        self.assertEqual(state["status"], "unknown")
         self.assertFalse(state["verified_zero"])
 
     def test_verified_fresh_empty_feed_can_show_zero(self):
@@ -156,11 +160,21 @@ class MoneyFeedTests(unittest.TestCase):
             "status": "fresh",
             "checked_at": "2026-12-23T17:00:00Z",
             "verified": True,
+            "scope": ["3dm", "fifi4"],
+            "expected_accounts": ["3dm", "fifi4"],
+            "checked_accounts": ["3dm", "fifi4"],
+            "expected_pages": 2,
+            "checked_pages": 2,
+            "rejected_rows": 0,
+            "row_count": 0,
+            "last_attempt_at": "2026-12-23T17:00:00Z",
+            "last_complete_at": "2026-12-23T17:00:00Z",
         }})
         html = render.money_owed_html(data, dt.date(2026, 12, 23), now=now)
-        self.assertIn("Nothing outstanding", html)
-        self.assertIn("Verified zero outstanding", html)
+        self.assertIn("Nothing outstanding for 3D Maritime and FiFi4", html)
+        self.assertIn("Verified zero outstanding for 3D Maritime and FiFi4 only", html)
         self.assertIn("PT", html)
+        self.assertIn("Echandia, Trustara, TRD", html)
 
     def test_error_feed_is_explicit(self):
         data = self._empty(feeds={"money_owed": {

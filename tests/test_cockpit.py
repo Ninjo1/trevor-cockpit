@@ -2476,7 +2476,9 @@ class BoardFitTests(HttpCase):
         self.assertIn("unverified", text.lower())
         self.assertNotIn("Should vanish", text)
         absent = render.money_owed_html(self._base(), dt.date(2026, 11, 30))
-        self.assertEqual(absent, "")
+        self.assertIn("unknown", absent.lower())
+        self.assertIn("3D Maritime and FiFi4 only", absent)
+        self.assertNotIn("Nothing outstanding", absent)
 
 
 if __name__ == "__main__":

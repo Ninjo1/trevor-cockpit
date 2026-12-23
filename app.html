@@ -134,6 +134,20 @@ form.move select { min-height: 44px; }
 #source-health li.fresh .st { color: var(--g); }
 #source-health .when { color: var(--m); font-size: 13px; }
 .feed-note { margin: 6px 0; font-size: 14px; }
+.scope-note, .coverage-note { margin: 6px 0; font-size: 14px; color: var(--m); }
+#commands {
+  border: 1px solid var(--l); border-radius: 12px; padding: 8px 10px; margin: 8px 0;
+  background: var(--p);
+}
+#commands h2 { margin: 0 0 4px; font-size: 16px; }
+#commands form.cmd, #commands .cmd-row form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+#commands label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+#commands label.ck { flex-direction: row; align-items: center; gap: 8px; min-height: 44px; }
+#commands label.ck input { width: 28px; height: 28px; min-height: 28px; }
+#commands input, #commands select { min-height: 44px; }
+#commands ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+#commands .cmd-row { border-top: 1px solid var(--l); padding-top: 8px; }
+#commands .st { font-weight: 750; }
 .clocks {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px; margin-top: 8px;
@@ -684,6 +698,24 @@ footer { margin-top: 28px; font-size: 14px; }
       };
     } else if (op === "nudge") {
       body = { id: data.get("id") };
+    } else if (op === "commands") {
+      body = {
+        intent: data.get("intent"),
+        scope: data.get("scope") || "board",
+        target: data.get("target") || "local",
+        approval: data.get("approval") === "1"
+      };
+    } else if (op === "commands/run") {
+      body = {
+        request_id: data.get("request_id"),
+        version: Number(data.get("version") || 0)
+      };
+    } else if (op === "commands/review") {
+      body = {
+        request_id: data.get("request_id"),
+        version: Number(data.get("version") || 0),
+        verdict: data.get("verdict")
+      };
     } else {
       body = { id: data.get("id"), done: data.get("done") === "1" };
     }
@@ -707,7 +739,7 @@ footer { margin-top: 28px; font-size: 14px; }
         setSave("ok", "Saved");
         return;
       }
-      if (op === "todo/quadrant" || op === "decision" || op === "snooze") {
+      if (op === "todo/quadrant" || op === "decision" || op === "snooze" || op === "commands" || op === "commands/run" || op === "commands/review") {
         submitViaFrame(form);
         return;
       }
